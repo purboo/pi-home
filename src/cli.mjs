@@ -13,7 +13,8 @@ export function snippet() {
   const command = `'${bin.replaceAll("'", "'\\''")}'`;
   const toggle = `run-shell -b "${command} toggle '#{client_name}'"`;
   const narrow = "#{e|<:#{client_width},115}";
-  const color = "#{?#{==:#{@pi_home_tone},error},#f38ba8,#{?#{==:#{@pi_home_tone},turn},#f9e2af,#{?#{==:#{@pi_home_tone},working},#a6adc8,#6c7086}}}";
+  const color = "#{?#{==:#{@pi_home_tone},error},#cdd6f4,#{?#{==:#{@pi_home_tone},turn},#a6adc8,#{?#{==:#{@pi_home_tone},working},#7f849c,#6c7086}}}";
+  const dot = "#{?#{==:#{@pi_home_tone},error},#[fg=#f38ba8]•,#{?#{==:#{@pi_home_tone},turn},#[fg=#f9e2af]•,}}";
   const hooks = ["pane-focus-in", "window-linked", "window-unlinked", "window-renamed", "session-renamed", "pane-exited"];
   return `# Pi Home
 set -g mouse on
@@ -25,8 +26,8 @@ set -g status-left-length 30
 set -g status-right-length 24
 set -g status-left '#[fg=#1e1e2e,bg=#89b4fa,bold] Home #[default] #[fg=#b4befe,bold]#S #[fg=#585b70]› #[default]'
 set -g status-right '#[fg=#f9e2af] #{@pi_home_ready} #{?${narrow},,#[fg=#6c7086]%H:%M }'
-setw -g window-status-format '#[fg=${color}] #I:#W '
-setw -g window-status-current-format '#[fg=${color.replace("#6c7086", "#cdd6f4")},bg=#313244,bold] #I:#W#{?window_zoomed_flag, [Z],} '
+setw -g window-status-format '#[fg=${color}] #I:#W${dot} '
+setw -g window-status-current-format '#[fg=#ffffff,bg=#45475a,bold] #I:#W${dot}#{?window_zoomed_flag,#[fg=#ffffff] [Z],} '
 ${hooks.map(event => `set-hook -g ${event}[817] "run-shell -b \\"${command} hook ${event} #{pane_id}\\""`).join("\n")}
 # Existing prefix+g picker: filter its list-sessions input, without rebinding g here:
 # tmux list-sessions -F '#S' | grep -Ev '^@(pi-home(-[0-9a-f]+)?|later)$' | fzf ... | xargs -r -I{} tmux switch-client -t '={}'`;
