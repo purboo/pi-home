@@ -138,6 +138,17 @@ try {
   await until(() => view(phone) === "%2", "phone back");
   cli("toggle", phone);
   assert.equal(view(phone), mobile);
+  // Mobile entering a window where the desktop sidebar is docked must tuck it so the phone gets 100% width.
+  tm("switch-client", "-c", desk, "-t", "=main");
+  cli("toggle", desk);
+  await until(() => info(side, "#S") === "main", "re-dock sidebar in main for mobile enter check");
+  tm("send-keys", "-t", mobile, "Up", "Up", "Enter");
+  await until(() => view(phone) === "%0" && info(side, "#S") === "@pi-home", "mobile Enter tucks docked sidebar");
+  assert.equal(info("%0", "#{pane_width}"), info("%0", "#{window_width}"));
+  tm("switch-client", "-c", phone, "-t", "=phone");
+  cli("toggle", phone);
+  await until(() => view(phone) === mobile, "re-open mobile Home");
+  tm("switch-client", "-c", desk, "-t", "=exp");
   console.log("174 sidebar → exp → focus → tuck, independent 53 fullscreen: OK");
   cli("open", desk);
   await until(() => /▎ +build .*\[ Later \]/.test(capture(side)), "selected WORKING");

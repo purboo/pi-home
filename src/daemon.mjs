@@ -89,32 +89,59 @@ export function hub(mux) {
     if (prev.win && typeof mux.border === "function") Promise.resolve(mux.border(prev.win, "")).catch(() => {});
   }
   async function scan() { panes = await mux.panes(); }
+  async function tuckDocked(win) {
+    const docked = panes.find(row => row.sidebar && !home(row.session) && row.win === win);
+    if (!docked || typeof mux.tuck !== "function") return;
+    disarm();
+    await mux.tuck(docked, panes);
+    await scan();
+  }
   // Keep an open desktop sidebar pinned to the left when the user switches windows or sessions
-  // via tmux tabs/keys instead of leaving it stranded in the previous window.
+  // via tmux tabs/keys instead of leaving it stranded in the previous window — and auto-tuck
+  // it whenever a narrow (mobile) client lands on the docked window so phones get 100% width.
   async function follow(prefer = {}) {
     if (typeof mux.slide !== "function") return false;
     const side = panes.find(p => p.sidebar && !home(p.session));
     if (!side) return false;
     const attached = await mux.clients();
-    if (attached.some(c => c.width >= 115 && c.win === side.win)) return false;
+    const narrowHere = attached.some(c => c.width < 115 && c.win === side.win);
+    const wideHere = attached.some(c => c.width >= 115 && c.win === side.win);
+    const narrowArrived = narrowHere && prefer.pane !== side.pane &&
+      (prefer.client ? attached.some(c => c.name === prefer.client && c.width < 115 && c.win === side.win) : prefer.win === side.win);
+    if (wideHere && !narrowArrived) return false;
     const wide = attached.filter(c => c.width >= 115 && !home(c.session) && c.win !== side.win);
-    const client = (prefer.client && wide.find(c => c.name === prefer.client)) ||
+    const client = !narrowHere ? (
+      (prefer.client && wide.find(c => c.name === prefer.client)) ||
       (prefer.pane && wide.find(c => c.pane === prefer.pane)) ||
       (prefer.win && wide.find(c => c.win === prefer.win)) ||
-      wide[0];
-    if (!client) return false;
-    const target = panes.find(p => p.pane === client.pane && !p.sidebar) ?? host(panes, client.win);
-    if (!target) return false;
-    disarm();
-    try {
-      await mux.slide(client, side, target, true, panes);
-    } catch {
-      return false;
+      wide[0]
+    ) : wide[0];
+    if (client) {
+      const target = panes.find(p => p.pane === client.pane && !p.sidebar) ?? host(panes, client.win);
+      if (!target) return false;
+      disarm();
+      try {
+        await mux.slide(client, side, target, true, panes);
+      } catch {
+        return false;
+      }
+      await scan();
+      send(probes.get(target.pane)?.socket, { type: "seen" });
+      await publish(side.pane, target.pane);
+      return true;
     }
-    await scan();
-    send(probes.get(target.pane)?.socket, { type: "seen" });
-    await publish(side.pane, target.pane);
-    return true;
+    if (narrowHere && prefer.pane !== side.pane && typeof mux.tuck === "function") {
+      disarm();
+      try {
+        await mux.tuck(side, panes);
+      } catch {
+        return false;
+      }
+      await scan();
+      await publish();
+      return true;
+    }
+    return false;
   }
   async function publish(focus, select) {
     const { items, tones, ready } = aggregate(panes, probes);
@@ -196,6 +223,7 @@ export function hub(mux) {
           await mux.tuck(side, panes);
           if (client.win !== p.win || client.pane !== p.pane) await mux.jump(client, p.pane);
         } else {
+          await tuckDocked(p.win);
           await mux.jump(client, p.pane);
         }
         send(probe?.socket, { type: "seen" });
@@ -206,7 +234,10 @@ export function hub(mux) {
         if (m.type === "peek" && !side) return;
         disarm();
         if (side) await mux.slide(client, side, p, m.type !== "peek", panes);
-        else await mux.jump(client, p.pane);
+        else {
+          await tuckDocked(p.win);
+          await mux.jump(client, p.pane);
+        }
         if (m.type !== "peek") send(probe?.socket, { type: "seen" });
         if (m.type === "quick" && side) {
           if (probe?.state.canReturn) {
@@ -312,7 +343,7 @@ export function hub(mux) {
       if (!await follow(hint)) await publish();
     }).catch(error => console.error(error.message));
   }
-  const refresh = () => enqueue(async () => { await scan(); return publish(); });
+  const refresh = () => enqueue(async () => { await scan(); if (!await follow()) return publish(); });
   return { attach, notify, refresh, close: () => { disarm(); mux.close?.(); } };
 }
 

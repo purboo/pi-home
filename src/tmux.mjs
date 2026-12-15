@@ -147,6 +147,10 @@ export function tmux(server, onChange) {
     const regular = list.filter(p => !home(p.session) && !p.sidebar);
     const dest = regular.find(p => p.pane === target) ?? regular.find(p => p.session !== "@later") ?? regular[0];
     if (!dest) throw new Error("Previous window closed");
+    if (client.width < 115) {
+      const docked = list.find(p => p.sidebar && !home(p.session) && p.win === dest.win);
+      if (docked) await tuck(docked, list);
+    }
     await jump(client, dest.pane);
     return dest;
   }

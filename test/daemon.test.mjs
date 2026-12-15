@@ -404,7 +404,7 @@ test("quick reply arms probe, returns to sidebar on input or empty-editor Esc, d
   const clients = [{ name: "desk", session: "work", win: "@1", pane: "%8", width: 174 }];
   const slides = [], borders = [], tucks = [], jumps = [];
   const service = hub({
-    panes: () => rows, clients: () => clients, options() {},
+    panes: () => rows, clients: () => clients, options() {}, last() {},
     border(win, style) { borders.push([win, style]); },
     tuck(side) { tucks.push(side.pane); side.session = "@pi-home"; side.win = "@0"; },
     jump(c, target) { jumps.push([c.name, target]); },
@@ -451,4 +451,25 @@ test("quick reply arms probe, returns to sidebar on input or empty-editor Esc, d
   await settle();
   assert.deepEqual(tucks, ["%8"]);
   assert.deepEqual(jumps, [["desk", "%9"]]);
+
+  // Mobile fullscreen Enter into a window with a docked desktop sidebar tucks it first!
+  rows[2].session = "work"; rows[2].win = "@2";
+  rows.push({ ...pane, pane: "%10", win: "@9", session: "@pi-home-0123456789abcdef", active: true });
+  clients.length = 0;
+  clients.push({ name: "phone", session: "@pi-home-0123456789abcdef", win: "@9", pane: "%10", width: 53 });
+  const mView = new Peer();
+  service.attach(mView);
+  mView.post({ type: "watch", pane: "%10" });
+  await settle();
+  mView.post({ type: "enter", id: "%9" });
+  await settle();
+  assert.deepEqual(tucks, ["%8", "%8"]);
+  assert.deepEqual(jumps.at(-1), ["phone", "%9"]);
+
+  // Direct narrow attach/switch onto a window with a docked sidebar auto-tucks it via follow().
+  rows[2].session = "work"; rows[2].win = "@2";
+  clients[0] = { name: "phone", session: "work", win: "@2", pane: "%9", width: 53 };
+  service.notify("%client-session-changed phone $0 work");
+  await settle();
+  assert.deepEqual(tucks, ["%8", "%8", "%8"]);
 });
