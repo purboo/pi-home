@@ -73,7 +73,7 @@ function probeState(m) {
 
 export function hub(mux) {
   const probes = new Map(), views = new Map(), pending = new Map();
-  let panes = [], previous;
+  let panes = [], previous, pendingFollow = null;
   let chain = Promise.resolve();
   function enqueue(fn) {
     const task = chain.then(fn);
@@ -81,6 +81,32 @@ export function hub(mux) {
     return task;
   }
   async function scan() { panes = await mux.panes(); }
+  // Keep an open desktop sidebar pinned to the left when the user switches windows or sessions
+  // via tmux tabs/keys instead of leaving it stranded in the previous window.
+  async function follow(prefer = {}) {
+    if (typeof mux.slide !== "function") return false;
+    const side = panes.find(p => p.sidebar && !home(p.session));
+    if (!side) return false;
+    const attached = await mux.clients();
+    if (attached.some(c => c.width >= 115 && c.win === side.win)) return false;
+    const wide = attached.filter(c => c.width >= 115 && !home(c.session) && c.win !== side.win);
+    const client = (prefer.client && wide.find(c => c.name === prefer.client)) ||
+      (prefer.pane && wide.find(c => c.pane === prefer.pane)) ||
+      (prefer.win && wide.find(c => c.win === prefer.win)) ||
+      wide[0];
+    if (!client) return false;
+    const target = panes.find(p => p.pane === client.pane && !p.sidebar) ?? host(panes, client.win);
+    if (!target) return false;
+    try {
+      await mux.slide(client, side, target, true, panes);
+    } catch {
+      return false;
+    }
+    await scan();
+    send(probes.get(target.pane)?.socket, { type: "seen" });
+    await publish(side.pane, target.pane);
+    return true;
+  }
   async function publish(focus, select) {
     const { items, tones, ready } = aggregate(panes, probes);
     const changes = new Map();
@@ -110,6 +136,7 @@ export function hub(mux) {
     if (m.type === "status") return send(socket, await publish());
     if (m.type === "hook") {
       if (m.event === "pane-focus-in" && panes.some(p => p.pane === m.pane && p.active)) send(probes.get(m.pane)?.socket, { type: "seen" });
+      if (m.event === "pane-focus-in" && await follow({ pane: m.pane })) return send(socket, { type: "ok" });
       await publish();
       return send(socket, { type: "ok" });
     }
@@ -221,8 +248,21 @@ export function hub(mux) {
       await publish();
     }).catch(error => console.error(error.message)));
   }
+  function notify(line = "") {
+    const parts = line.split(" ");
+    const prefer = parts[0] === "%client-session-changed" ? { client: parts[1] } :
+      parts[0] === "%session-window-changed" ? { win: parts[2] } : {};
+    if (pendingFollow) { Object.assign(pendingFollow, prefer); return; }
+    pendingFollow = { ...prefer };
+    enqueue(async () => {
+      const hint = pendingFollow;
+      pendingFollow = null;
+      await scan();
+      if (!await follow(hint)) await publish();
+    }).catch(error => console.error(error.message));
+  }
   const refresh = () => enqueue(async () => { await scan(); return publish(); });
-  return { attach, refresh, close: () => mux.close?.() };
+  return { attach, notify, refresh, close: () => mux.close?.() };
 }
 
 export async function daemon() {
@@ -237,7 +277,8 @@ export async function daemon() {
     if (error.code === "EADDRINUSE") return;
     throw error;
   }
-  const service = hub(tmux(server));
+  let service;
+  service = hub(tmux(server, line => service?.notify(line)));
   process.once("exit", () => service.close());
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(signal, () => process.exit(0));
   const listener = createServer(service.attach);

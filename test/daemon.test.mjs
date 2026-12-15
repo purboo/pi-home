@@ -275,3 +275,64 @@ test("reply ack returns ok:false during compaction or when void sendUserMessage 
   assert.equal(rejectAck.ok, false);
   assert.match(rejectAck.error, /did not accept/i);
 });
+
+test("docked desktop sidebar follows manual window/session switch, ignores tucked, mobile, and busy desktop", async () => {
+  const rows = [
+    { ...pane, pane: "%1", win: "@1", session: "work", command: "pi" },
+    { ...pane, pane: "%2", win: "@2", session: "work", command: "pi" },
+    { ...pane, pane: "%8", win: "@1", session: "work", sidebar: true, active: true },
+  ];
+  const clients = [
+    { name: "desk", session: "work", win: "@2", pane: "%2", width: 174 },
+    { name: "phone", session: "work", win: "@2", pane: "%2", width: 53 },
+  ];
+  const slides = [];
+  const service = hub({
+    panes: () => rows,
+    clients: () => clients,
+    options() {},
+    slide(c, side, target, focus) {
+      slides.push([c.name, side.pane, target.pane, focus]);
+      side.win = target.win;
+      side.session = target.session;
+    },
+  });
+  const view = new Peer(), hookPeer = new Peer();
+  service.attach(view); service.attach(hookPeer);
+  view.post({ type: "watch", pane: "%8" });
+  await settle();
+
+  // 1) Coalesced control-mode events follow desktop client to @2 keeping focus on %2.
+  service.notify("%session-window-changed $0 @2");
+  service.notify("%client-session-changed desk $0 work");
+  await settle();
+  assert.deepEqual(slides, [["desk", "%8", "%2", true]]);
+  assert.equal(view.last.hostWin, "@2");
+  assert.equal(view.last.select, "%2");
+
+  // 2) If another desktop client is still viewing side.win (@2), do not steal sidebar.
+  clients.push({ name: "desk2", session: "work", win: "@1", pane: "%1", width: 174 });
+  service.notify("%session-window-changed $0 @1");
+  await settle();
+  assert.equal(slides.length, 1);
+
+  // 3) Once no desktop client remains on @2, pane-focus-in hook also follows to @1.
+  clients[0].win = "@1"; clients[0].pane = "%1";
+  hookPeer.post({ type: "hook", event: "pane-focus-in", pane: "%1" });
+  await settle();
+  assert.deepEqual(slides, [["desk", "%8", "%2", true], ["desk", "%8", "%1", true]]);
+
+  // 4) Tucked sidebar (@pi-home) never auto-reopens when switching windows.
+  rows[2].session = "@pi-home"; rows[2].win = "@9";
+  clients[0].win = "@2"; clients[0].pane = "%2"; clients.pop();
+  service.notify("%session-window-changed $0 @2");
+  await settle();
+  assert.equal(slides.length, 2);
+
+  // 5) Only mobile client (< 115 cols) switching windows never drags desktop sidebar.
+  rows[2].session = "work"; rows[2].win = "@1";
+  clients.shift(); // remove desktop client, leaving only 53-col phone on @2
+  service.notify("%session-window-changed $0 @2");
+  await settle();
+  assert.equal(slides.length, 2);
+});

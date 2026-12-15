@@ -101,9 +101,27 @@ try {
   cli("toggle", desk);
   await until(() => view(desk) === side, "toggle returns focus to sidebar");
   assert.equal(info(side, "#S"), "exp");
+  // Manual tmux tab/session switch while sidebar is open: sidebar follows and keeps focus on the clicked window.
+  tm("new-window", "-d", "-t", "=exp:", "-n", "shell", "sleep", "60");
+  tm("select-window", "-t", "=exp:shell");
+  await until(() => info(side, "#S:#W") === "exp:shell", "sidebar follows same-session window switch");
+  assert.notEqual(view(desk), side);
+  tm("switch-client", "-c", desk, "-t", "=main:");
+  await until(() => info(side, "#S") === "main", "sidebar follows cross-session switch");
+  assert.equal(view(desk), "%0");
+  assert.equal(view(phone), mobile);
+  // Return to exp:build, focus sidebar, then tuck -> switching windows afterwards stays tucked.
+  tm("switch-client", "-c", desk, "-t", "=exp:build");
+  await until(() => info(side, "#S:#W") === "exp:build", "sidebar follows back to exp:build");
+  cli("toggle", desk);
+  await until(() => view(desk) === side, "re-focus sidebar before tuck");
   cli("toggle", desk);
   assert.equal(info(side, "#S"), "@pi-home");
   assert.equal(info("%1", "#{pane_width}"), "174");
+  tm("select-window", "-t", "=exp:shell");
+  await wait(200);
+  assert.equal(info(side, "#S"), "@pi-home");
+  tm("kill-window", "-t", "=exp:shell");
   assert.equal(view(phone), mobile);
   tm("send-keys", "-t", mobile, "Escape");
   await until(() => view(phone) === "%2", "phone back");

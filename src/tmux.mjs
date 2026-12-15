@@ -11,7 +11,7 @@ const readOnly = new Set(["list-panes", "list-clients", "show-options", "capture
 const quote = arg => arg === ";" ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
 class Disconnected extends Error {}
 
-function control(server) {
+function control(server, onChange) {
   let proc = null, opening = null, session, closed = false;
   const timeout = 2500, maxBuffer = 4 << 20;
   async function once(args) {
@@ -49,6 +49,9 @@ function control(server) {
         if (!tag) {
           if (/^%exit(?: |$)/.test(line)) return reset();
           if (line.startsWith("%session-changed ")) session = line.split(" ")[1];
+          if (onChange && (line.startsWith("%session-window-changed ") || line.startsWith("%client-session-changed "))) {
+            onChange(line);
+          }
           if (!line.startsWith("%begin ")) continue;
           tag = line.slice(7);
           output = [];
@@ -106,8 +109,8 @@ export function host(list, win) {
   return right.find(p => p.active) ?? right.find(p => p.last) ?? right[0];
 }
 
-export function tmux(server) {
-  const { run, moved: sessionMoved, close } = control(server);
+export function tmux(server, onChange) {
+  const { run, moved: sessionMoved, close } = control(server, onChange);
   async function panes() {
     const fields = ["session_id", "session_name", "session_windows", "window_id", "window_index", "window_width",
       "window_height", "pane_id", "pane_active", "pane_last", "@pi_home_sidebar", "pane_current_command",
