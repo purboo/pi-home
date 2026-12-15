@@ -218,9 +218,9 @@ export function render(ui, cols, rows, now = Date.now()) {
   }
   const replying = ui.mode === "sidebar" && ui.focused === false && ui.replying && ui.replying === ui.activePane;
   const hint = ui.mode === "sidebar"
-    ? (replying ? "replying · ↵ send & back · Esc cancel"
+    ? (replying ? "typing · ↵ send & back · Esc cancel"
       : ui.focused === false ? "in Pi · M-0 or ^b Space back to list"
-      : "↑↓ · r reply · ↵ enter · l later · Esc hide")
+      : "↑↓ · i type · ↵ enter · l later · Esc hide")
     : "tap open · l later";
   put(-1, 2, span, ui.error || hint, ui.error ? "red" : replying ? "warm" : "muted");
   const maxScroll = Math.max(0, y - listBottom);

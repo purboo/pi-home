@@ -110,7 +110,7 @@ export function controller(send) {
       if (next) act("step", next.id);
     } else if (key === "/") act("search");
     else if (key === "l") act(frame.selected.group === "later" ? "restore" : "later");
-    else if (key === "r" || key === "i") act("quick");
+    else if (key === "i") act("quick");
     else if (["\r", "\n", "\t", "\x1b[C", "\x1bOC"].includes(key)) act("focus");
     else if ([" ", "q", "\x1b", "\x03"].includes(key)) act("back");
   }
