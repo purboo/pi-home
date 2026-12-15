@@ -21,9 +21,9 @@ set -g focus-events on
 bind Space ${toggle}
 bind -n MouseDown1StatusLeft ${toggle}
 bind -n MouseDown1StatusRight ${toggle}
-set -g status-left-length 26
+set -g status-left-length 30
 set -g status-right-length 24
-set -g status-left '#[bold]#{?${narrow},#[fg=#b4befe] Home ,#[fg=#1e1e2e#,bg=#89b4fa] Home  #S }#[default] '
+set -g status-left '#{?${narrow},#[fg=#b4befe#,bold] Home #[bg=#1e1e2e] #[fg=#1e1e2e#,bg=#89b4fa#,bold] #S ,#[fg=#b4befe#,bg=#313244] Home #[bg=#1e1e2e] #[fg=#1e1e2e#,bg=#89b4fa#,bold] #S }#[default] '
 set -g status-right '#[fg=#f9e2af] #{@pi_home_ready} #{?${narrow},,#[fg=#6c7086]%H:%M }'
 setw -g window-status-format '#[fg=${color}] #I:#W '
 setw -g window-status-current-format '#[fg=${color.replace("#6c7086", "#cdd6f4")},bg=#313244,bold] #I:#W#{?window_zoomed_flag, [Z],} '

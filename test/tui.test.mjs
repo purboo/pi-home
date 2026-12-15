@@ -210,6 +210,6 @@ test("scroll remaps hit targets and leaves the footer inert", () => {
 test("snippet reserves only Space and the two status targets", () => {
   const text = snippet();
   assert.deepEqual(text.match(/^bind (?:-n )?\w+/gm), ["bind Space", "bind -n MouseDown1StatusLeft", "bind -n MouseDown1StatusRight"]);
-  assert.match(text, / Home  #S/);
+  assert.match(text, /#\[fg=#b4befe#,bg=#313244\] Home #\[bg=#1e1e2e\] #\[fg=#1e1e2e#,bg=#89b4fa#,bold\] #S /);
   assert.match(text, /#\{e\|<:#\{client_width\},115\}/);
 });
