@@ -135,6 +135,10 @@ export function tmux(server, onChange) {
     for (const client of await clients()) args.push("refresh-client", "-S", "-t", client.name, ";");
     await run(...args.slice(0, -1));
   }
+  async function border(win, style) {
+    if (!win) return;
+    await run("set-option", style ? "-w" : "-wu", "-t", win, "pane-active-border-style", ...(style ? [style] : []));
+  }
   const last = async client => run("show-options", "-gqv", client.key);
   const jump = async (client, target) => run("switch-client", "-c", client.name, "-t", target);
   const capture = async pane => run("capture-pane", "-p", "-e", "-J", "-t", pane, "-S", "-60");
@@ -302,5 +306,5 @@ export function tmux(server, onChange) {
       if (temp && (committed || !(await clients()).some(c => c.session === name))) await run("kill-pane", "-t", temp);
     }
   }
-  return { panes, clients, options, last, toggle, back, jump, tuck, slide, move, capture, close };
+  return { panes, clients, options, border, last, toggle, back, jump, tuck, slide, move, capture, close };
 }

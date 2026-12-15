@@ -48,6 +48,7 @@ test("48–54 cells: CJK, controls, context, one-column rows, pinned hints and a
   const unfocused = render({ ...ui, focused: false }, 52, 36, 43000);
   assert.match(plain(unfocused.ansi), /in Pi · M-0 or \^b Space back to list/);
   const replying = render({ ...ui, focused: false, replying: ui.activePane }, 52, 36, 43000);
+  assert.match(plain(replying.ansi), /typing…/);
   assert.match(plain(replying.ansi), /typing · ↵ send & back · Esc cancel/);
 });
 
@@ -66,7 +67,7 @@ test("keyboard peek debounces, cancels stale sessions, focus, quick reply and tu
   assert.equal(sent.length, 1);
   keys("jir\t\x1b[C\r\x1b");
   t.mock.timers.tick(200);
-  assert.deepEqual(sent.slice(1).map(m => m.type), ["quick", "focus", "focus", "focus", "back"]);
+  assert.deepEqual(sent.slice(1).map(m => m.type), ["quick", "focus", "focus", "enter", "back"]);
 });
 
 test("split SGR, single tap peek, active tap focus, turn/work Later and header Restore", t => {
@@ -91,7 +92,7 @@ test("split SGR, single tap peek, active tap focus, turn/work Later and header R
   assert.equal(draw().selected.id, later.id);
   tap(later.id, 48);
   keys("\r");
-  assert.deepEqual(sent.map(m => m.type), ["peek", "focus", "later", "later", "peek", "restore", "focus"]);
+  assert.deepEqual(sent.map(m => m.type), ["peek", "focus", "later", "later", "peek", "restore", "enter"]);
 });
 
 test("fullscreen mobile live peek: 1st tap peeks, 2nd tap or preview tap opens, search hides preview", t => {

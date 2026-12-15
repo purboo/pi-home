@@ -1,5 +1,5 @@
 const palette = {
-  base: "1e1e2e", selected: "3b405c", activeBg: "26283b", soft: "9399b2", sub: "a6adc8",
+  base: "1e1e2e", selected: "3b405c", activeBg: "26283b", warmBg: "353028", soft: "9399b2", sub: "a6adc8",
   text: "cdd6f4", bright: "ffffff", blue: "89b4fa", warm: "f9e2af", red: "f38ba8",
   lavender: "b4befe", muted: "7f849c", mantle: "181825", border: "45475a",
 };
@@ -129,7 +129,8 @@ export function render(ui, cols, rows, now = Date.now()) {
     const active = ui.mode === "sidebar" && ui.focused === false;
     const isSel = selected === t && !active;
     const isHost = t.id === ui.activePane;
-    const bg = isSel ? "selected" : isHost && active ? "activeBg" : "base";
+    const isReplying = active && isHost && ui.replying === t.id;
+    const bg = isSel ? "selected" : isReplying ? "warmBg" : isHost && active ? "activeBg" : "base";
     if (compact) {
       positions.set(t.id, { y, h: 1 });
       hit(y, 0, cols, 1, "open", t.id);
@@ -147,20 +148,19 @@ export function render(ui, cols, rows, now = Date.now()) {
     const h = showBody ? 3 + Number(first !== summary) : 2;
     positions.set(t.id, { y, h });
     hit(y, 0, cols, h, "open", t.id);
-    const isReplying = active && isHost && ui.replying === t.id;
     for (let i = 0; i < h; i++) {
       const rail = isSel || isHost ? "▎" : "";
       put(y + i, 0, cols, rail, isSel ? color : isReplying ? "warm" : active ? "muted" : color, bg, isSel || isReplying);
     }
-    const button = parked ? "[ Restore ]" : isSel ? "[ Later ]" : "";
+    const button = isReplying ? "typing…" : parked ? "[ Restore ]" : isSel ? "[ Later ]" : "";
     const left = span - (button ? button.length + 1 : 0);
     const name = Math.min(width(t.name) + 1, Math.floor(left * .62));
-    put(y, 2, name, t.name, isSel ? "bright" : "text", bg, true);
-    put(y, 2 + name, left - name, t.at, isSel ? "text" : "soft", bg);
+    put(y, 2, name, t.name, isSel || isReplying ? "bright" : "text", bg, true);
+    put(y, 2 + name, left - name, t.at, isSel || isReplying ? "text" : "soft", bg);
     if (button) {
       const x = cols - 2 - button.length;
-      put(y, x, button.length, button, isSel ? "bright" : "sub", bg, isSel);
-      hit(y, x, button.length, 1, parked ? "restore" : "later", t.id);
+      put(y, x, button.length, button, isReplying ? "warm" : isSel ? "bright" : "sub", bg, isSel || isReplying);
+      if (!isReplying) hit(y, x, button.length, 1, parked ? "restore" : "later", t.id);
     }
     const label = turn ? t.kind + (t.seen ? " · seen" : "") : detail(t, now);
     put(y + 1, 2, span - 6, label, turn ? color : isSel ? "text" : "sub", bg);

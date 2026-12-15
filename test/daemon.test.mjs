@@ -346,8 +346,10 @@ test("quick reply arms probe, returns to sidebar on input or empty-editor Esc, d
   const pi = new EventEmitter();
   pi.events = new EventEmitter();
   let onInput, editorText = "";
+  const statuses = [];
   const ctx = { hasUI: true,
-    ui: { onTerminalInput: fn => { onInput = fn; return () => { onInput = null; }; }, getEditorText: () => editorText },
+    ui: { onTerminalInput: fn => { onInput = fn; return () => { onInput = null; }; },
+      getEditorText: () => editorText, setStatus: (k, v) => statuses.push([k, v]) },
     sessionManager: { getSessionId: () => "q1", getBranch: () => [] } };
   const peers = [];
   t.after(() => {
@@ -367,37 +369,45 @@ test("quick reply arms probe, returns to sidebar on input or empty-editor Esc, d
   const firstProbe = await next();
   assert.equal(firstProbe.canReturn, true);
   const tick = () => new Promise(r => setTimeout(r, 20));
-  // Arm -> non-empty editor Esc is NOT consumed; empty editor CSI-u Esc IS consumed and returns home.
+  // Arm -> sets Pi status; non-empty editor Esc is NOT consumed; empty editor CSI-u Esc IS consumed and clears status.
   send(peer, { type: "arm_return" });
   await tick();
+  assert.deepEqual(statuses.at(-1), ["pi-home", "↵ back to Home · Esc cancel"]);
   editorText = "draft";
   assert.equal(onInput("\x1b"), undefined);
   editorText = "";
   const retEsc = next();
   assert.deepEqual(onInput("\x1b[27u"), { consume: true });
   assert.equal((await retEsc).type, "return_home");
+  assert.deepEqual(statuses.at(-1), ["pi-home", undefined]);
   // Now disarmed: subsequent empty Esc is NOT consumed.
   assert.equal(onInput("\x1b"), undefined);
-  // Arm -> interactive input returns home and disarms; disarm_return prevents bounce.
+  // Arm -> interactive input returns home and clears status; disarm_return clears status.
   send(peer, { type: "arm_return" });
   await tick();
   const retSend = next();
   pi.emit("input", { source: "interactive", text: "ship it" }, ctx);
   assert.equal((await retSend).type, "return_home");
+  assert.deepEqual(statuses.at(-1), ["pi-home", undefined]);
   send(peer, { type: "arm_return" });
   send(peer, { type: "disarm_return" });
   await tick();
   assert.equal(onInput("\x1b"), undefined);
+  assert.deepEqual(statuses.at(-1), ["pi-home", undefined]);
 
-  // Part B: hub quick -> return_home & disarm on focus away
+  // Part B: hub quick -> amber border + return_home restores border; enter -> tucks sidebar full-width
   const rows = [
     { ...pane, pane: "%7", win: "@1", session: "work", command: "pi" },
+    { ...pane, pane: "%9", win: "@2", session: "work", command: "pi" },
     { ...pane, pane: "%8", win: "@1", session: "work", sidebar: true, active: true },
   ];
   const clients = [{ name: "desk", session: "work", win: "@1", pane: "%8", width: 174 }];
-  const slides = [];
+  const slides = [], borders = [], tucks = [], jumps = [];
   const service = hub({
     panes: () => rows, clients: () => clients, options() {},
+    border(win, style) { borders.push([win, style]); },
+    tuck(side) { tucks.push(side.pane); side.session = "@pi-home"; side.win = "@0"; },
+    jump(c, target) { jumps.push([c.name, target]); },
     slide(c, side, target, focus) {
       slides.push([target.pane, focus]);
       side.active = !focus;
@@ -413,23 +423,32 @@ test("quick reply arms probe, returns to sidebar on input or empty-editor Esc, d
   view.post({ type: "quick", id: "%7", sessionId: "abc" });
   await settle();
   assert.deepEqual(slides, [["%7", true]]);
+  assert.deepEqual(borders, [["@1", "fg=#f9e2af"]]);
   assert.equal(pSock.last.type, "arm_return");
   assert.equal(view.last.replying, "%7");
   // pane-focus-in on the target Pi itself must NOT disarm oneshot.
   hookPeer.post({ type: "hook", event: "pane-focus-in", pane: "%7" });
   await settle();
   assert.equal(view.last.replying, "%7");
-  // Probe sends return_home -> slides focus back to sidebar and clears replying.
+  // Probe sends return_home -> slides focus back to sidebar, restores border, clears replying.
   pSock.post({ type: "return_home" });
   await settle();
   assert.deepEqual(slides, [["%7", true], ["%7", false]]);
+  assert.deepEqual(borders, [["@1", "fg=#f9e2af"], ["@1", ""]]);
   assert.equal(view.last.replying, undefined);
   assert.equal(view.last.focused, true);
-  // Focusing sidebar via hook disarms a pending quick reply.
+  // Focusing sidebar via hook disarms a pending quick reply and restores border.
   view.post({ type: "quick", id: "%7", sessionId: "abc" });
   await settle();
+  clients[0].pane = "%8";
   hookPeer.post({ type: "hook", event: "pane-focus-in", pane: "%8" });
   await settle();
   assert.equal(pSock.last.type, "disarm_return");
+  assert.deepEqual(borders.at(-1), ["@1", ""]);
   assert.equal(view.last.replying, undefined);
+  // Enter -> tucks sidebar and jumps full-width to chosen target window.
+  view.post({ type: "enter", id: "%9" });
+  await settle();
+  assert.deepEqual(tucks, ["%8"]);
+  assert.deepEqual(jumps, [["desk", "%9"]]);
 });

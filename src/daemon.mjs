@@ -86,6 +86,7 @@ export function hub(mux) {
     const prev = oneshot;
     oneshot = null;
     if (notify) send(probes.get(prev.pane)?.socket, { type: "disarm_return" });
+    if (prev.win && typeof mux.border === "function") Promise.resolve(mux.border(prev.win, "")).catch(() => {});
   }
   async function scan() { panes = await mux.panes(); }
   // Keep an open desktop sidebar pinned to the left when the user switches windows or sessions
@@ -189,6 +190,18 @@ export function hub(mux) {
         if (side) return;
         send(socket, { type: "preview", id: p.pane, lines: trimPreview(await mux.capture?.(p.pane)) });
         break;
+      case "enter":
+        disarm();
+        if (side) {
+          await mux.tuck(side, panes);
+          if (client.win !== p.win || client.pane !== p.pane) await mux.jump(client, p.pane);
+        } else {
+          await mux.jump(client, p.pane);
+        }
+        send(probe?.socket, { type: "seen" });
+        await scan();
+        await publish();
+        break;
       case "peek": case "focus": case "jump": case "quick":
         if (m.type === "peek" && !side) return;
         disarm();
@@ -197,8 +210,9 @@ export function hub(mux) {
         if (m.type !== "peek") send(probe?.socket, { type: "seen" });
         if (m.type === "quick" && side) {
           if (probe?.state.canReturn) {
-            oneshot = { pane: p.pane, side: side.pane, client: client.name };
+            oneshot = { pane: p.pane, win: p.win, side: side.pane, client: client.name };
             send(probe.socket, { type: "arm_return" });
+            if (typeof mux.border === "function") await Promise.resolve(mux.border(p.win, "fg=#f9e2af")).catch(() => {});
           } else {
             send(socket, { type: "error", error: "Run /reload in Pi once for auto-return" });
           }
@@ -259,7 +273,7 @@ export function hub(mux) {
         }
         if (m.type === "return_home" && probes.get(pane)?.socket === socket && oneshot?.pane === pane) {
           const prev = oneshot;
-          oneshot = null;
+          disarm(false);
           await scan();
           const side = panes.find(row => row.pane === prev.side && row.sidebar && !home(row.session));
           const p = panes.find(row => row.pane === pane);
@@ -299,7 +313,7 @@ export function hub(mux) {
     }).catch(error => console.error(error.message));
   }
   const refresh = () => enqueue(async () => { await scan(); return publish(); });
-  return { attach, notify, refresh, close: () => mux.close?.() };
+  return { attach, notify, refresh, close: () => { disarm(); mux.close?.(); } };
 }
 
 export async function daemon() {

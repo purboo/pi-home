@@ -111,7 +111,8 @@ export function controller(send) {
     } else if (key === "/") act("search");
     else if (key === "l") act(frame.selected.group === "later" ? "restore" : "later");
     else if (key === "i") act("quick");
-    else if (["\r", "\n", "\t", "\x1b[C", "\x1bOC"].includes(key)) act("focus");
+    else if (key === "\r" || key === "\n") act("enter");
+    else if (["\t", "\x1b[C", "\x1bOC"].includes(key)) act("focus");
     else if ([" ", "q", "\x1b", "\x03"].includes(key)) act("back");
   }
   return { ui, update, draw, input, requestPreview };

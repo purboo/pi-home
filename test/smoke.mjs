@@ -83,14 +83,16 @@ try {
   assert.equal(info(side, "#S #{pane_left} #{pane_width} #{@pi_home_sidebar}"), "main 0 52 1");
   assert.match(capture(side), /▎ +4pr/);
   assert.doesNotMatch(capture(side), /aside|Reply/);
-  // Quick-type (i): focuses Pi, arms auto-return, and snaps right back to Home after send.
+  // Quick-type (i): stays split with warm amber border, arms auto-return, and restores border on return.
   const armed = once(reply, "data");
   key("i");
   await until(() => view(desk) === "%0", "quick reply focuses Pi");
-  await until(() => capture(side).includes("typing · ↵ send & back"), "quick reply indicator");
+  await until(() => capture(side).includes("typing · ↵ send & back") && capture(side).includes("typing…"), "quick reply indicator");
+  assert.equal(tm("show-options", "-wqv", "-t", "@0", "pane-active-border-style"), "fg=#f9e2af");
   assert.match(String((await armed)[0]), /arm_return/);
   send(reply, { type: "return_home" });
   await until(() => view(desk) === side, "quick reply returns to Home");
+  assert.equal(tm("show-options", "-wqv", "-t", "@0", "pane-active-border-style"), "");
   assert.equal(info(side, "#S"), "main");
   cli("toggle", phone);
   const mobile = view(phone);
@@ -119,13 +121,13 @@ try {
   await until(() => info(side, "#S") === "main", "sidebar follows cross-session switch");
   assert.equal(view(desk), "%0");
   assert.equal(view(phone), mobile);
-  // Return to exp:build, focus sidebar, then tuck -> switching windows afterwards stays tucked.
+  // Enter tucks sidebar and opens the selected Pi session at 100% full width.
   tm("switch-client", "-c", desk, "-t", "=exp:build");
   await until(() => info(side, "#S:#W") === "exp:build", "sidebar follows back to exp:build");
   cli("toggle", desk);
-  await until(() => view(desk) === side, "re-focus sidebar before tuck");
-  cli("toggle", desk);
-  assert.equal(info(side, "#S"), "@pi-home");
+  await until(() => view(desk) === side, "re-focus sidebar before Enter");
+  key("Enter");
+  await until(() => info(side, "#S") === "@pi-home" && view(desk) === "%1", "Enter tucks sidebar full-width");
   assert.equal(info("%1", "#{pane_width}"), "174");
   tm("select-window", "-t", "=exp:shell");
   await wait(200);
