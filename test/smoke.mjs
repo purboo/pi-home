@@ -56,7 +56,7 @@ try {
   socket = paths(env, tmp).socket;
   const picker = `bind g display-popup -E -w 50% -h 50% "tmux list-sessions -F '#S' | fzf --reverse --prompt='session> ' | xargs -r tmux switch-client -t"`;
   exec("tmux", ["-L", name, "source-file", "-"], exec(bin, ["tmux-snippet", "--with-config"], picker) + "\n");
-  assert.match(tm("list-keys", "-T", "prefix", "g"), /grep -Ev/);
+  assert.match(tm("list-keys", "-T", "prefix"), /\bprefix\s+g\s+.*grep -Ev/);
   const desk = await attach("main", 174), phone = await attach("phone", 53);
   console.log(name, clients());
   assert.match(cli("status"), /reload for rich status/);
