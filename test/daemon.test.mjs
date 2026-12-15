@@ -1,0 +1,277 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { EventEmitter, once } from "node:events";
+import { setImmediate as settle } from "node:timers/promises";
+import { createServer } from "node:net";
+import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { aggregate, hub, trimPreview } from "../src/daemon.mjs";
+import { paths, send } from "../src/ipc.mjs";
+import extension from "../src/extension.ts";
+
+const pane = { pane: "%7", session: "work", win: "@1", index: "2", name: "app", command: "node", tone: "" };
+const probe = { type: "probe", pane: "%7", sessionId: "abc", kind: "stopped" };
+function temp(t) {
+  mkdirSync(".scratch", { recursive: true });
+  const dir = mkdtempSync(resolve(".scratch/d-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("server socket identity ignores tmux PID/index; secure directory", t => {
+  const home = temp(t);
+  const a = paths("/x/a,123,0", home);
+  assert.equal(a.socket, paths("/x/a,233,2", home).socket);
+  assert.notEqual(a.socket, paths("/x/b,123,0", home).socket);
+  assert.equal(statSync(dirname(a.socket)).mode & 0o777, 0o700);
+  assert.throws(() => paths("", home), /tmux/);
+});
+
+test("tmux title beats aside and probe names, generic names use probe or directory; sidebar excluded", () => {
+  for (const [winName, name, expected] of [
+    ["4pr", "aside:aside-3", "4pr"], ["4pr", "other", "4pr"], ["pi", "gate", "gate"],
+    ["BASH", "aside:aside-3", "checkout"], ["", "", "checkout"], ["π", "other", "π"],
+  ]) {
+    const probes = new Map([[pane.pane, { state: { ...probe, name } }]]);
+    const { items } = aggregate([{ ...pane, winName, cwd: "/work/checkout" },
+      { ...pane, pane: "%8", command: "pi", sidebar: true }], probes);
+    assert.deepEqual(items.map(t => t.name), [expected]);
+  }
+});
+
+test("tone precedence, Day-0, Later, quiet and read watermark", () => {
+  const states = ["working", "stopped", "asked", "error", "prompt", "error", "quiet"];
+  const panes = states.map((_, i) => ({ ...pane, pane: `%${i}`, session: i === 5 ? "@later" : "desk", win: i >= 5 ? "@2" : "@1" }));
+  panes.push({ ...pane, command: "pi" });
+  const probes = new Map(states.map((kind, i) => [`%${i}`, { state: { kind, seen: true } }]));
+  const { items, ready, tones } = aggregate(panes, probes);
+  assert.equal(ready, "3 ready");
+  assert.equal(tones.get("@1"), "error");
+  assert.equal(tones.get("@2"), "");
+  assert.equal(items[1].group, "turn");
+  assert.equal(items[5].group, "later");
+  assert.equal(items[6].group, "quiet");
+  assert.equal(items[7].action, "live · /reload for rich status");
+});
+
+class Peer extends EventEmitter {
+  writable = true;
+  messages = [];
+  setEncoding() {}
+  write(data) { this.messages.push(JSON.parse(data)); }
+  post(data) { this.emit("data", JSON.stringify(data) + "\n"); }
+  destroy() { this.writable = false; this.destroyed = true; }
+  get last() { return this.messages.at(-1); }
+}
+
+test("trimPreview strips only empty input boxes and keeps 40 ANSI lines of up to 800 characters", () => {
+  const color = text => `\x1b[38;2;42;61;77m${text}\x1b[0m`;
+  const lines = ["╭─ main ─╮", "│        │", "╰━━━━━━━━╯", "   "];
+  for (const tail of [lines, lines.map(color)]) {
+    assert.deepEqual(trimPreview([color("Hi"), color("  "), "", "there", "", ...tail].join("\n")), [color("Hi"), "", "there"]);
+  }
+  const many = trimPreview(Array.from({ length: 50 }, (_, i) => i + "x".repeat(805)).join("\n"));
+  assert.equal(many.length, 40);
+  assert.equal(many[0], "10" + "x".repeat(798));
+});
+
+test("independent sidebar and fullscreen snapshots, peek previews Later and rejects after focus", async () => {
+  const rows = [{ ...pane, last: true, command: "pi" }, { ...pane, pane: "%8", active: true, sidebar: true },
+    { ...pane, pane: "%9", win: "@2", session: "@later", command: "pi" }];
+  const clients = [{ name: "desk", pane: "%8", session: "work", width: 174 },
+    { name: "phone", pane: "%10", session: "@pi-home-123abc", width: 54 }];
+  const actions = [];
+  const service = hub({ panes: () => rows, options() {}, clients: () => clients, last: () => "%7",
+    capture: async pane => `line 1 for ${pane}\n╭─ main ─╮\n│        │\n╰━━━━━━━━╯\n`,
+    slide(c, side, p, focus) { actions.push([c.name, side.pane, p.pane, focus]); },
+    jump(c, p) { actions.push([c.name, p]); } });
+  const watch = pane => {
+    const view = new Peer();
+    service.attach(view);
+    view.post({ type: "watch", pane });
+    return view;
+  };
+  const desk = watch("%8"), phone = watch("%10");
+  await settle();
+  assert.equal(desk.last.mode, "sidebar");
+  assert.equal(desk.last.hostWin, "@1");
+  assert.equal(desk.last.activePane, "%7");
+  assert.equal(phone.last.mode, "fullscreen");
+  assert.equal(phone.last.activePane, undefined);
+  phone.post({ type: "preview", id: "%7" });
+  await settle();
+  assert.deepEqual(phone.last, { type: "preview", id: "%7", lines: ["line 1 for %7"] });
+  assert.deepEqual(trimPreview("a\n\n\nb\n╭─ x ─╮\n│ hi │\n╰━━━╯\n").at(-2), "│ hi │");
+  desk.post({ type: "peek", id: "%9" });
+  phone.post({ type: "peek", id: "%7" });
+  desk.post({ type: "peek", id: "%7" });
+  phone.post({ type: "focus", id: "%7" });
+  desk.post({ type: "focus", id: "%9" });
+  await settle();
+  clients[0].pane = "%9";
+  desk.post({ type: "peek", id: "%7" });
+  await settle();
+  assert.match(desk.last.error, /no longer active/);
+  assert.deepEqual(actions, [["desk", "%8", "%9", false], ["desk", "%8", "%7", false], ["phone", "%7"], ["desk", "%8", "%9", true]]);
+});
+
+test("queued refresh, probes and EOF wait for a pending slide and survive rejection", async () => {
+  const gate = Promise.withResolvers(), events = [];
+  const service = hub({
+    async panes() { events.push("scan"); return [{ ...pane, command: "pi" }, { ...pane, pane: "%8", sidebar: true }]; },
+    async clients() { return [{ pane: "%8", width: 130 }]; }, async options() {},
+    async slide() { events.push("slide"); await gate.promise; }, close() { events.push("closed"); },
+  });
+  const view = new Peer(), source = new Peer();
+  service.attach(view); service.attach(source);
+  view.post({ type: "watch", pane: "%8" });
+  view.post({ type: "peek", id: "%7" });
+  source.post(probe);
+  const ready = service.refresh();
+  source.emit("close");
+  await settle();
+  assert.deepEqual(events, ["scan", "scan", "slide"]);
+  gate.reject(new Error("Sidebar changed"));
+  assert.equal((await ready).ready, "1 ready");
+  assert.equal((await service.refresh()).ready, "");
+  assert.deepEqual(view.messages[1], { type: "error", error: "Sidebar changed" });
+  await service.close();
+  assert.equal(events.at(-1), "closed");
+});
+
+test("replacement EOF cannot delete new probe, reply targets exact session/connection", async () => {
+  const service = hub({ panes: () => [{ ...pane }], options() {}, clients: () => [{ pane: "%8", session: "@pi-home" }], last: () => "%7" });
+  const [old, fresh, view, other] = Array.from({ length: 4 }, () => {
+    const p = new Peer(); service.attach(p); return p;
+  });
+  old.post(probe);
+  view.post({ type: "watch", pane: "%8" });
+  await settle();
+  assert.equal(view.last.select, "%7");
+  fresh.post(probe);
+  old.emit("close");
+  assert.equal((await service.refresh()).ready, "1 ready");
+  const reply = { type: "reply", text: "hello", id: "%7", sessionId: "abc" };
+  view.post({ ...reply, sessionId: "wrong" });
+  await settle();
+  assert.match(view.last.error, /changed/);
+  view.post({ ...reply, text: "bad\ntext" });
+  await settle();
+  assert.match(view.last.error, /Invalid/);
+  view.post(reply);
+  await settle();
+  assert.equal(fresh.last.text, "hello");
+  const ack = { type: "reply_ack", id: fresh.last.id, ok: true };
+  other.post({ ...probe, pane: "%9" });
+  other.post(ack);
+  await settle();
+  assert.notEqual(view.last.type, "reply_ack");
+  fresh.post(ack);
+  await settle();
+  assert.deepEqual(view.last, { type: "reply_ack", ok: true });
+  view.post(reply);
+  fresh.emit("close");
+  await settle();
+  assert.match(view.messages.at(-2).error, /Disconnected/);
+  assert.equal(view.last.ready, "");
+  assert.deepEqual(view.last.items, []);
+});
+
+test("real extension socket, main activity filter, keyboard, busy delivery, reconnect", { timeout: 4000 }, async t => {
+  const home = temp(t), original = process.env;
+  process.env = Object.fromEntries(Object.entries(original).filter(([key]) => !key.startsWith("DSA_")));
+  Object.assign(process.env, { HOME: home, TMUX: "/example,3,0", TMUX_PANE: "%7" });
+  const server = createServer();
+  const pi = new EventEmitter(), calls = [];
+  let input, pending = false;
+  pi.events = new EventEmitter();
+  const ctx = { hasUI: true, hasPendingMessages: () => pending,
+    ui: { onTerminalInput(fn) { input = fn; return () => { input = null; }; } },
+    sessionManager: { getSessionId: () => "abc", getBranch: () => [{ message: { role: "assistant", content: "done" } }] } };
+  pi.sendUserMessage = (...args) => {
+    calls.push(args);
+    if (args[1]?.deliverAs === "followUp") pending = true;
+    else queueMicrotask(() => pi.emit("before_agent_start", {}, ctx));
+  };
+  const peers = [];
+  t.after(() => {
+    pi.emit("session_shutdown");
+    for (const peer of peers) peer.destroy();
+    server.close();
+    process.env = original;
+  });
+  server.listen(paths().socket);
+  await once(server, "listening");
+  extension(pi);
+  async function accept() {
+    const [peer] = await once(server, "connection");
+    peers.push(peer);
+    return peer;
+  }
+  async function next(peer) { return JSON.parse(String((await once(peer, "data"))[0])); }
+  const initial = accept();
+  pi.emit("session_start", {}, ctx);
+  const a = await initial;
+  assert.equal((await next(a)).kind, "stopped");
+  pi.events.emit("durable-subagents:activity", { sessionId: "other", working: 5 });
+  input("x");
+  assert.equal((await next(a)).seen, true);
+  send(a, { type: "reply", text: "go", id: "one" });
+  assert.equal((await next(a)).ok, true);
+  pi.emit("agent_start", {}, ctx);
+  assert.equal((await next(a)).kind, "working");
+  const reconnect = accept();
+  a.destroy();
+  const b = await reconnect;
+  assert.equal((await next(b)).action, "thinking");
+  send(b, { type: "reply", text: "go on", id: "two" });
+  assert.equal((await next(b)).ok, true);
+  send(b, { type: "reply", text: "\x1b", id: "three" });
+  assert.equal((await next(b)).ok, false);
+  assert.deepEqual(calls, [["go", undefined], ["go on", { deliverAs: "followUp" }]]);
+  pi.emit("session_shutdown");
+  assert.equal(input, null);
+  await once(b, "close");
+});
+
+test("reply ack returns ok:false during compaction or when void sendUserMessage silently rejects", { timeout: 6000 }, async t => {
+  const home = temp(t), original = process.env;
+  process.env = Object.fromEntries(Object.entries(original).filter(([key]) => !key.startsWith("DSA_")));
+  Object.assign(process.env, { HOME: home, TMUX: "/example-reject,3,0", TMUX_PANE: "%9" });
+  const server = createServer();
+  const pi = new EventEmitter();
+  pi.events = new EventEmitter();
+  // Mimic real Pi loader: returns void and swallows rejection internally without starting a run.
+  pi.sendUserMessage = () => { Promise.reject(new Error("rejected")).catch(() => {}); };
+  const ctx = { hasUI: true, hasPendingMessages: () => false,
+    ui: { onTerminalInput: () => () => {} },
+    sessionManager: { getSessionId: () => "rej", getBranch: () => [] } };
+  const peers = [];
+  t.after(() => {
+    pi.emit("session_shutdown");
+    for (const peer of peers) peer.destroy();
+    server.close();
+    process.env = original;
+  });
+  server.listen(paths().socket);
+  await once(server, "listening");
+  extension(pi);
+  const accepted = once(server, "connection");
+  pi.emit("session_start", {}, ctx);
+  const [peer] = await accepted;
+  peers.push(peer);
+  async function next() { return JSON.parse(String((await once(peer, "data"))[0])); }
+  await next(); // initial probe
+  // 1) Compaction active -> immediate ok:false
+  pi.emit("session_before_compact", {}, ctx);
+  send(peer, { type: "reply", id: "c1", text: "wait" });
+  const compactAck = await next();
+  assert.equal(compactAck.ok, false);
+  assert.match(compactAck.error, /Compaction/);
+  pi.emit("session_compact", {}, ctx);
+  // 2) Void sendUserMessage silently fails -> timeout -> ok:false
+  send(peer, { type: "reply", id: "r1", text: "ship it" });
+  const rejectAck = await next();
+  assert.equal(rejectAck.ok, false);
+  assert.match(rejectAck.error, /did not accept/i);
+});

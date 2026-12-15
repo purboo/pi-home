@@ -1,0 +1,264 @@
+import { randomUUID } from "node:crypto";
+import { watch, rmSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
+import { once } from "node:events";
+import { basename } from "node:path";
+import { hash, paths, receive, send, validPane, validText } from "./ipc.mjs";
+import { home, host, tmux } from "./tmux.mjs";
+import { oneLine } from "./state.mjs";
+
+const kinds = ["quiet", "working", "stopped", "asked", "prompt", "error"];
+const priority = ["", "working", "turn", "error"];
+
+export function trimPreview(raw) {
+  const plain = line => line.replace(/\x1b\[[\d;:]*m/g, "").trimEnd();
+  const lines = String(raw || "").split("\n").map(line => plain(line) ? line.trimEnd() : "");
+  while (lines.length && !lines.at(-1)) lines.pop();
+  // Strip Pi's trailing empty input box so live output gets full height on mobile screens.
+  if (lines.length >= 2 && /^╰[─━].*╯$/u.test(plain(lines.at(-1)))) {
+    let top = lines.length - 2;
+    while (top > 0 && /^│\s*│$/u.test(plain(lines[top]))) top--;
+    if (/^╭[─━].*╮$/u.test(plain(lines[top]))) {
+      lines.splice(top);
+      while (lines.length && !lines.at(-1)) lines.pop();
+    }
+  }
+  const out = [];
+  for (const line of lines) {
+    if (!line && (!out.length || !out.at(-1))) continue;
+    out.push(line.slice(0, 800).replace(/\x1b(?:\[[\d;:]*)?$/, ""));
+  }
+  return out.slice(-40);
+}
+
+function title(p, probe) {
+  const win = oneLine(p.winName ?? p.name);
+  if (win && !/^(pi|node|bun|bash|zsh|fish|sh|tmux)$/i.test(win)) return win;
+  if (probe && !/^aside:aside-\d+$/i.test(probe)) return probe;
+  return basename(p.cwd || "") || win || p.session;
+}
+
+export function aggregate(panes, probes) {
+  const items = [], tones = new Map(), visited = new Set();
+  let count = 0;
+  for (const p of panes) {
+    if (p.sidebar || (home(p.session) && p.command !== "pi" && !probes.has(p.pane)) || visited.has(p.pane)) continue;
+    visited.add(p.pane);
+    if (!tones.has(p.win)) tones.set(p.win, "");
+    const rich = probes.get(p.pane)?.state;
+    if (!rich && p.command !== "pi") continue;
+    const state = rich ?? { kind: "live", action: "live · /reload for rich status" };
+    const later = p.session === "@later";
+    const { kind, seen } = state;
+    const turn = ["stopped", "asked", "error", "prompt"].includes(kind);
+    const ready = !later && turn && !(kind === "stopped" && seen);
+    if (ready) count++;
+    const tone = later ? "" : kind === "error" ? "error" : turn ? "turn" : kind === "working" ? "working" : "";
+    if (priority.indexOf(tone) > priority.indexOf(tones.get(p.win))) tones.set(p.win, tone);
+    items.push({ ...state, id: p.pane, win: p.win, name: title(p, state.name), at: `${p.session}:${p.index}`,
+      group: later ? "later" : turn ? "turn" : kind === "quiet" ? "quiet" : "work", ready });
+  }
+  return { items, tones, ready: count ? `${count} ready` : "" };
+}
+
+function probeState(m) {
+  if (!validPane(m.pane) || !kinds.includes(m.kind) || typeof m.sessionId !== "string" || !m.sessionId) {
+    throw new Error("Invalid probe");
+  }
+  return { sessionId: m.sessionId.slice(0, 256), name: oneLine(m.name).slice(0, 128), kind: m.kind,
+    text: oneLine(m.text).slice(0, 1024), seen: m.seen === true, action: oneLine(m.action).slice(0, 128),
+    since: Number.isFinite(m.since) ? m.since : undefined,
+    percent: Number.isFinite(m.percent) ? Math.round(m.percent) : undefined };
+}
+
+export function hub(mux) {
+  const probes = new Map(), views = new Map(), pending = new Map();
+  let panes = [], previous;
+  let chain = Promise.resolve();
+  function enqueue(fn) {
+    const task = chain.then(fn);
+    chain = task.catch(() => {}); // Keep subsequent work live; the caller handles its own failure.
+    return task;
+  }
+  async function scan() { panes = await mux.panes(); }
+  async function publish(focus, select) {
+    const { items, tones, ready } = aggregate(panes, probes);
+    const changes = new Map();
+    for (const p of panes) if (tones.has(p.win) && tones.get(p.win) !== p.tone) changes.set(p.win, tones.get(p.win));
+    await mux.options(changes, ready, previous);
+    previous = ready;
+    for (const p of panes) if (changes.has(p.win)) p.tone = changes.get(p.win);
+    const snapshot = { type: "snapshot", items, ready };
+    const attached = views.size ? await mux.clients() : [];
+    for (const [socket, pane] of views) {
+      const side = panes.find(p => p.pane === pane && p.sidebar && !home(p.session));
+      send(socket, { ...snapshot, select: pane === focus ? select : undefined,
+        mode: side ? "sidebar" : "fullscreen", hostWin: side?.win,
+        activePane: side && host(panes, side.win)?.pane,
+        focused: side ? side.active : attached.some(c => c.pane === pane) });
+    }
+    return snapshot;
+  }
+  function finish(id, ok, error) {
+    const job = pending.get(id);
+    pending.delete(id);
+    clearTimeout(job.timer);
+    send(job.view, { type: "reply_ack", ok, error: ok ? undefined : oneLine(error || "Reply failed").slice(0, 160) });
+  }
+  async function command(socket, m) {
+    await scan();
+    if (m.type === "status") return send(socket, await publish());
+    if (m.type === "hook") {
+      if (m.event === "pane-focus-in" && panes.some(p => p.pane === m.pane && p.active)) send(probes.get(m.pane)?.socket, { type: "seen" });
+      await publish();
+      return send(socket, { type: "ok" });
+    }
+    const clients = await mux.clients();
+    const view = views.get(socket);
+    if (m.type === "watch" && validPane(m.pane)) {
+      views.set(socket, m.pane);
+      const attached = clients.find(c => c.pane === m.pane);
+      const side = panes.find(p => p.pane === m.pane && p.sidebar);
+      return publish(m.pane, side ? host(panes, side.win)?.pane : attached && await mux.last(attached));
+    }
+    if (m.type === "open" || m.type === "toggle") {
+      const client = m.client ? clients.find(c => c.name === m.client) :
+        clients.length === 1 ? clients[0] : clients.find(c => c.pane === m.pane);
+      if (!client) throw new Error("No matching tmux client");
+      const { view, select } = await mux.toggle(client, panes, m.type === "open", clients);
+      await scan();
+      await publish(view, select);
+      return send(socket, { type: "ok" });
+    }
+    const side = panes.find(p => p.pane === view && p.sidebar && !home(p.session));
+    const client = clients.find(c => c.pane === view && (side ? (m.type === "back" || c.width >= 115) : home(c.session)));
+    if (!view || !client) throw new Error("Home is no longer active");
+    if (m.type === "back") {
+      if (side) await mux.tuck(side, panes);
+      else await mux.back(client, panes);
+      await scan();
+      return publish();
+    }
+    const p = panes.find(row => row.pane === m.id);
+    const probe = probes.get(m.id);
+    if (!p || p.sidebar || home(p.session) || (!probe && p.command !== "pi") || probe?.state.sessionId !== m.sessionId) {
+      await publish();
+      throw new Error("Session changed");
+    }
+    switch (m.type) {
+      case "preview":
+        if (side) return;
+        send(socket, { type: "preview", id: p.pane, lines: trimPreview(await mux.capture?.(p.pane)) });
+        break;
+      case "peek": case "focus": case "jump":
+        if (m.type === "peek" && !side) return;
+        if (side) await mux.slide(client, side, p, m.type !== "peek", panes);
+        else await mux.jump(client, p.pane);
+        if (m.type !== "peek") send(probe?.socket, { type: "seen" });
+        await scan();
+        await publish();
+        break;
+      case "later": case "restore": {
+        const restore = m.type === "restore";
+        const index = panes.indexOf(p);
+        const next = [...panes.slice(index + 1), ...panes.slice(0, index)].find(row =>
+          row.win !== p.win && !row.sidebar && !home(row.session) && row.session !== "@later" &&
+          (probes.has(row.pane) || row.command === "pi"));
+        await mux.move(p, panes, restore, next);
+        await scan();
+        if (restore && side) {
+          await mux.slide((await mux.clients()).find(c => c.name === client.name), panes.find(row => row.pane === view),
+            panes.find(row => row.pane === p.pane), false, panes);
+          await scan();
+        }
+        await publish(view, restore ? p.pane : side?.win === p.win ? next?.pane : undefined);
+        break;
+      }
+      case "reply": {
+        if (!probe || !validText(m.text)) throw new Error("Invalid reply");
+        const id = randomUUID();
+        if (!send(probe.socket, { type: "reply", id, text: m.text })) throw new Error("Pi disconnected");
+        const timer = setTimeout(() => enqueue(() => {
+          if (pending.has(id)) finish(id, false, "No acknowledgement; check Pi before retrying");
+        }), 10000);
+        pending.set(id, { view: socket, target: probe.socket, timer });
+        break;
+      }
+      default: throw new Error("Unknown action");
+    }
+  }
+
+  function attach(socket) {
+    let pane;
+    socket.on("error", () => socket.destroy());
+    receive(socket, m => enqueue(async () => {
+      if (m.type === "probe") {
+        const state = probeState(m);
+        if (pane && (pane !== m.pane || probes.get(pane)?.socket !== socket)) return socket.destroy();
+        if (!pane) {
+          await scan();
+          pane = m.pane;
+          probes.get(pane)?.socket.destroy();
+        }
+        probes.set(pane, { socket, state });
+        await publish();
+      } else if (pane) {
+        if (m.type === "reply_ack" && pending.get(m.id)?.target === socket) finish(m.id, m.ok === true, m.error);
+        if (m.type === "rename" && probes.get(pane)?.socket === socket) {
+          probes.get(pane).state.name = oneLine(m.name).slice(0, 128);
+          await publish();
+        }
+      } else await command(socket, m);
+    }).catch(error => send(socket, { type: "error", error: oneLine(error.message).slice(0, 180) })));
+    socket.once("close", () => enqueue(async () => {
+      views.delete(socket);
+      for (const [id, job] of pending) {
+        if (job.target === socket || job.view === socket) finish(id, false, "Disconnected; check Pi before retrying");
+      }
+      if (probes.get(pane)?.socket !== socket) return;
+      probes.delete(pane);
+      await scan();
+      await publish();
+    }).catch(error => console.error(error.message)));
+  }
+  const refresh = () => enqueue(async () => { await scan(); return publish(); });
+  return { attach, refresh, close: () => mux.close?.() };
+}
+
+export async function daemon() {
+  const { server, socket } = paths();
+  // Linux abstract sockets disappear even on SIGKILL. Only the lock holder can
+  // remove a stale filesystem socket left by a crashed daemon.
+  const lock = createServer(peer => peer.destroy());
+  try {
+    lock.listen(`\0pi-home-${process.getuid()}-${hash(server)}`);
+    await once(lock, "listening");
+  } catch (error) {
+    if (error.code === "EADDRINUSE") return;
+    throw error;
+  }
+  const service = hub(tmux(server));
+  process.once("exit", () => service.close());
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(signal, () => process.exit(0));
+  const listener = createServer(service.attach);
+  // tmux may leave the inode behind. Observe EOF without attaching a client.
+  const lifetime = createConnection(server);
+  lifetime.once("data", () => lifetime.destroy()); // Shutdown notice precedes EOF.
+  lifetime.once("error", () => lifetime.destroy());
+  lifetime.once("close", () => process.exit(0));
+  let watcher;
+  try {
+    watcher = watch(server, event => { if (event === "rename") process.exit(0); });
+    await service.refresh();
+    rmSync(socket, { force: true });
+    listener.listen(socket);
+    await once(listener, "listening");
+  } catch (error) {
+    await service.close();
+    watcher?.close();
+    lifetime.destroy();
+    lock.close();
+    throw error;
+  }
+  process.once("exit", () => rmSync(socket, { force: true }));
+}

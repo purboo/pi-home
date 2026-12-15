@@ -1,0 +1,7 @@
+node_modules/
+.scratch/
+*.log
+*.sock
+.DS_Store
+coverage/
+*.tgz

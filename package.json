@@ -1,0 +1,46 @@
+{
+  "name": "pi-home",
+  "version": "2.3.0",
+  "description": "A quiet, live Home for interactive Pi sessions across tmux: Arc-style left sidebar on desktop, truecolor Live Peek on mobile.",
+  "type": "module",
+  "license": "MIT",
+  "author": "purboo",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/purboo/pi-home.git"
+  },
+  "homepage": "https://github.com/purboo/pi-home#readme",
+  "bugs": {
+    "url": "https://github.com/purboo/pi-home/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "tmux",
+    "sidebar",
+    "tui",
+    "mobile",
+    "multi-agent"
+  ],
+  "bin": {
+    "pi-home": "./bin/pi-home"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/extension.ts"
+    ]
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "smoke": "node test/smoke.mjs"
+  }
+}
