@@ -66,19 +66,26 @@ function probeState(m) {
     throw new Error("Invalid probe");
   }
   return { sessionId: m.sessionId.slice(0, 256), name: oneLine(m.name).slice(0, 128), kind: m.kind,
-    text: oneLine(m.text).slice(0, 1024), seen: m.seen === true, action: oneLine(m.action).slice(0, 128),
+    text: oneLine(m.text).slice(0, 1024), seen: m.seen === true, canReturn: m.canReturn === true,
+    action: oneLine(m.action).slice(0, 128),
     since: Number.isFinite(m.since) ? m.since : undefined,
     percent: Number.isFinite(m.percent) ? Math.round(m.percent) : undefined };
 }
 
 export function hub(mux) {
   const probes = new Map(), views = new Map(), pending = new Map();
-  let panes = [], previous, pendingFollow = null;
+  let panes = [], previous, pendingFollow = null, oneshot = null;
   let chain = Promise.resolve();
   function enqueue(fn) {
     const task = chain.then(fn);
     chain = task.catch(() => {}); // Keep subsequent work live; the caller handles its own failure.
     return task;
+  }
+  function disarm(notify = true) {
+    if (!oneshot) return;
+    const prev = oneshot;
+    oneshot = null;
+    if (notify) send(probes.get(prev.pane)?.socket, { type: "disarm_return" });
   }
   async function scan() { panes = await mux.panes(); }
   // Keep an open desktop sidebar pinned to the left when the user switches windows or sessions
@@ -97,6 +104,7 @@ export function hub(mux) {
     if (!client) return false;
     const target = panes.find(p => p.pane === client.pane && !p.sidebar) ?? host(panes, client.win);
     if (!target) return false;
+    disarm();
     try {
       await mux.slide(client, side, target, true, panes);
     } catch {
@@ -121,6 +129,7 @@ export function hub(mux) {
       send(socket, { ...snapshot, select: pane === focus ? select : undefined,
         mode: side ? "sidebar" : "fullscreen", hostWin: side?.win,
         activePane: side && host(panes, side.win)?.pane,
+        replying: side && oneshot?.side === side.pane ? oneshot.pane : undefined,
         focused: side ? side.active : attached.some(c => c.pane === pane) });
     }
     return snapshot;
@@ -135,6 +144,7 @@ export function hub(mux) {
     await scan();
     if (m.type === "status") return send(socket, await publish());
     if (m.type === "hook") {
+      if (m.event === "pane-focus-in" && oneshot && m.pane !== oneshot.pane) disarm();
       if (m.event === "pane-focus-in" && panes.some(p => p.pane === m.pane && p.active)) send(probes.get(m.pane)?.socket, { type: "seen" });
       if (m.event === "pane-focus-in" && await follow({ pane: m.pane })) return send(socket, { type: "ok" });
       await publish();
@@ -152,6 +162,7 @@ export function hub(mux) {
       const client = m.client ? clients.find(c => c.name === m.client) :
         clients.length === 1 ? clients[0] : clients.find(c => c.pane === m.pane);
       if (!client) throw new Error("No matching tmux client");
+      disarm();
       const { view, select } = await mux.toggle(client, panes, m.type === "open", clients);
       await scan();
       await publish(view, select);
@@ -161,6 +172,7 @@ export function hub(mux) {
     const client = clients.find(c => c.pane === view && (side ? (m.type === "back" || c.width >= 115) : home(c.session)));
     if (!view || !client) throw new Error("Home is no longer active");
     if (m.type === "back") {
+      disarm();
       if (side) await mux.tuck(side, panes);
       else await mux.back(client, panes);
       await scan();
@@ -177,15 +189,25 @@ export function hub(mux) {
         if (side) return;
         send(socket, { type: "preview", id: p.pane, lines: trimPreview(await mux.capture?.(p.pane)) });
         break;
-      case "peek": case "focus": case "jump":
+      case "peek": case "focus": case "jump": case "quick":
         if (m.type === "peek" && !side) return;
+        disarm();
         if (side) await mux.slide(client, side, p, m.type !== "peek", panes);
         else await mux.jump(client, p.pane);
         if (m.type !== "peek") send(probe?.socket, { type: "seen" });
+        if (m.type === "quick" && side) {
+          if (probe?.state.canReturn) {
+            oneshot = { pane: p.pane, side: side.pane, client: client.name };
+            send(probe.socket, { type: "arm_return" });
+          } else {
+            send(socket, { type: "error", error: "Run /reload in Pi once for auto-return" });
+          }
+        }
         await scan();
         await publish();
         break;
       case "later": case "restore": {
+        disarm();
         const restore = m.type === "restore";
         const index = panes.indexOf(p);
         const next = [...panes.slice(index + 1), ...panes.slice(0, index)].find(row =>
@@ -235,10 +257,25 @@ export function hub(mux) {
           probes.get(pane).state.name = oneLine(m.name).slice(0, 128);
           await publish();
         }
+        if (m.type === "return_home" && probes.get(pane)?.socket === socket && oneshot?.pane === pane) {
+          const prev = oneshot;
+          oneshot = null;
+          await scan();
+          const side = panes.find(row => row.pane === prev.side && row.sidebar && !home(row.session));
+          const p = panes.find(row => row.pane === pane);
+          const client = side && (await mux.clients()).find(c => c.name === prev.client && c.win === side.win && c.width >= 115);
+          if (side && p && client && side.win === p.win) {
+            await mux.slide(client, side, p, false, panes);
+            await scan();
+            await publish(side.pane, p.pane);
+          } else await publish();
+        }
       } else await command(socket, m);
     }).catch(error => send(socket, { type: "error", error: oneLine(error.message).slice(0, 180) })));
     socket.once("close", () => enqueue(async () => {
+      const viewPane = views.get(socket);
       views.delete(socket);
+      if (oneshot && (oneshot.pane === pane || oneshot.side === viewPane)) disarm(false);
       for (const [id, job] of pending) {
         if (job.target === socket || job.view === socket) finish(id, false, "Disconnected; check Pi before retrying");
       }

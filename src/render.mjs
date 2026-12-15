@@ -147,9 +147,10 @@ export function render(ui, cols, rows, now = Date.now()) {
     const h = showBody ? 3 + Number(first !== summary) : 2;
     positions.set(t.id, { y, h });
     hit(y, 0, cols, h, "open", t.id);
+    const isReplying = active && isHost && ui.replying === t.id;
     for (let i = 0; i < h; i++) {
       const rail = isSel || isHost ? "▎" : "";
-      put(y + i, 0, cols, rail, isSel ? color : active ? "muted" : color, bg, isSel);
+      put(y + i, 0, cols, rail, isSel ? color : isReplying ? "warm" : active ? "muted" : color, bg, isSel || isReplying);
     }
     const button = parked ? "[ Restore ]" : isSel ? "[ Later ]" : "";
     const left = span - (button ? button.length + 1 : 0);
@@ -215,10 +216,13 @@ export function render(ui, cols, rows, now = Date.now()) {
     if (ui.error) edge(bottom, "╰", "╯", ui.error, "red");
     else edge(bottom, "╰", "╯", "tap box to open", "muted", parked ? "[ Restore ]" : "[ Later ]", parked ? "restore" : "later");
   }
+  const replying = ui.mode === "sidebar" && ui.focused === false && ui.replying && ui.replying === ui.activePane;
   const hint = ui.mode === "sidebar"
-    ? (ui.focused === false ? "in Pi · M-0 or ^b Space back to list" : "↑↓ peek · → type · l later · Esc hide")
+    ? (replying ? "replying · ↵ send & back · Esc cancel"
+      : ui.focused === false ? "in Pi · M-0 or ^b Space back to list"
+      : "↑↓ · r reply · ↵ enter · l later · Esc hide")
     : "tap open · l later";
-  put(-1, 2, span, ui.error || hint, ui.error ? "red" : "muted");
+  put(-1, 2, span, ui.error || hint, ui.error ? "red" : replying ? "warm" : "muted");
   const maxScroll = Math.max(0, y - listBottom);
   let scroll = Math.max(0, Math.min(ui.scroll, maxScroll));
   const spot = positions.get(selected.id);

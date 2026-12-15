@@ -67,7 +67,7 @@ try {
     send(peer, { type: "probe", pane, sessionId: pane, ...state });
     return peer;
   }
-  const reply = await probe("%0", { name: "aside:aside-3", kind: "stopped", text: "完成了。", percent: 42 });
+  const reply = await probe("%0", { name: "aside:aside-3", kind: "stopped", text: "完成了。", percent: 42, canReturn: true });
   await probe("%1", { kind: "working", action: "running bash" });
   const status = () => info("%0", "#{E:window-status-format} #{@pi_home_ready}");
   await until(() => status().includes("1 ready"), "ready");
@@ -83,6 +83,15 @@ try {
   assert.equal(info(side, "#S #{pane_left} #{pane_width} #{@pi_home_sidebar}"), "main 0 52 1");
   assert.match(capture(side), /▎ +4pr/);
   assert.doesNotMatch(capture(side), /aside|Reply/);
+  // Quick-reply (r): focuses Pi, arms auto-return, and snaps right back to Home after send.
+  const armed = once(reply, "data");
+  key("r");
+  await until(() => view(desk) === "%0", "quick reply focuses Pi");
+  await until(() => capture(side).includes("replying · ↵ send & back"), "quick reply indicator");
+  assert.match(String((await armed)[0]), /arm_return/);
+  send(reply, { type: "return_home" });
+  await until(() => view(desk) === side, "quick reply returns to Home");
+  assert.equal(info(side, "#S"), "main");
   cli("toggle", phone);
   const mobile = view(phone);
   await until(() => /╭─ .*Open ↗ ─╮[^]*╰─ tap box to open .*\[ Later \] ─╯/.test(capture(mobile)), "fullscreen live peek");

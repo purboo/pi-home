@@ -47,9 +47,11 @@ test("48–54 cells: CJK, controls, context, one-column rows, pinned hints and a
   }
   const unfocused = render({ ...ui, focused: false }, 52, 36, 43000);
   assert.match(plain(unfocused.ansi), /in Pi · M-0 or \^b Space back to list/);
+  const replying = render({ ...ui, focused: false, replying: ui.activePane }, 52, 36, 43000);
+  assert.match(plain(replying.ansi), /replying · ↵ send & back · Esc cancel/);
 });
 
-test("keyboard peek debounces, cancels stale sessions, focus and tuck are immediate", t => {
+test("keyboard peek debounces, cancels stale sessions, focus, quick reply and tuck are immediate", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { keys, sent, update, draw } = start();
   keys("j\x1b[B");
@@ -62,9 +64,9 @@ test("keyboard peek debounces, cancels stale sessions, focus and tuck are immedi
   draw();
   t.mock.timers.tick(200);
   assert.equal(sent.length, 1);
-  keys("j\t\x1b[C\r\x1b");
+  keys("jri\t\x1b[C\r\x1b");
   t.mock.timers.tick(200);
-  assert.deepEqual(sent.slice(1).map(m => m.type), ["focus", "focus", "focus", "back"]);
+  assert.deepEqual(sent.slice(1).map(m => m.type), ["quick", "quick", "focus", "focus", "focus", "back"]);
 });
 
 test("split SGR, single tap peek, active tap focus, turn/work Later and header Restore", t => {

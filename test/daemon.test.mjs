@@ -336,3 +336,100 @@ test("docked desktop sidebar follows manual window/session switch, ignores tucke
   await settle();
   assert.equal(slides.length, 2);
 });
+
+test("quick reply arms probe, returns to sidebar on input or empty-editor Esc, disarms on focus change", async t => {
+  // Part A: extension.ts arm_return / input / Esc handling
+  const dir = temp(t), original = process.env;
+  process.env = Object.fromEntries(Object.entries(original).filter(([k]) => !k.startsWith("DSA_")));
+  Object.assign(process.env, { HOME: dir, TMUX: "/example-quick,3,0", TMUX_PANE: "%7" });
+  const server = createServer();
+  const pi = new EventEmitter();
+  pi.events = new EventEmitter();
+  let onInput, editorText = "";
+  const ctx = { hasUI: true,
+    ui: { onTerminalInput: fn => { onInput = fn; return () => { onInput = null; }; }, getEditorText: () => editorText },
+    sessionManager: { getSessionId: () => "q1", getBranch: () => [] } };
+  const peers = [];
+  t.after(() => {
+    pi.emit("session_shutdown");
+    for (const peer of peers) peer.destroy();
+    server.close();
+    process.env = original;
+  });
+  server.listen(paths().socket);
+  await once(server, "listening");
+  extension(pi);
+  const accepted = once(server, "connection");
+  pi.emit("session_start", {}, ctx);
+  const [peer] = await accepted;
+  peers.push(peer);
+  const next = async () => JSON.parse(String((await once(peer, "data"))[0]));
+  const firstProbe = await next();
+  assert.equal(firstProbe.canReturn, true);
+  const tick = () => new Promise(r => setTimeout(r, 20));
+  // Arm -> non-empty editor Esc is NOT consumed; empty editor CSI-u Esc IS consumed and returns home.
+  send(peer, { type: "arm_return" });
+  await tick();
+  editorText = "draft";
+  assert.equal(onInput("\x1b"), undefined);
+  editorText = "";
+  const retEsc = next();
+  assert.deepEqual(onInput("\x1b[27u"), { consume: true });
+  assert.equal((await retEsc).type, "return_home");
+  // Now disarmed: subsequent empty Esc is NOT consumed.
+  assert.equal(onInput("\x1b"), undefined);
+  // Arm -> interactive input returns home and disarms; disarm_return prevents bounce.
+  send(peer, { type: "arm_return" });
+  await tick();
+  const retSend = next();
+  pi.emit("input", { source: "interactive", text: "ship it" }, ctx);
+  assert.equal((await retSend).type, "return_home");
+  send(peer, { type: "arm_return" });
+  send(peer, { type: "disarm_return" });
+  await tick();
+  assert.equal(onInput("\x1b"), undefined);
+
+  // Part B: hub quick -> return_home & disarm on focus away
+  const rows = [
+    { ...pane, pane: "%7", win: "@1", session: "work", command: "pi" },
+    { ...pane, pane: "%8", win: "@1", session: "work", sidebar: true, active: true },
+  ];
+  const clients = [{ name: "desk", session: "work", win: "@1", pane: "%8", width: 174 }];
+  const slides = [];
+  const service = hub({
+    panes: () => rows, clients: () => clients, options() {},
+    slide(c, side, target, focus) {
+      slides.push([target.pane, focus]);
+      side.active = !focus;
+      target.active = focus;
+      clients[0].pane = focus ? target.pane : side.pane;
+    },
+  });
+  const view = new Peer(), pSock = new Peer(), hookPeer = new Peer();
+  service.attach(view); service.attach(pSock); service.attach(hookPeer);
+  pSock.post({ ...probe, canReturn: true });
+  view.post({ type: "watch", pane: "%8" });
+  await settle();
+  view.post({ type: "quick", id: "%7", sessionId: "abc" });
+  await settle();
+  assert.deepEqual(slides, [["%7", true]]);
+  assert.equal(pSock.last.type, "arm_return");
+  assert.equal(view.last.replying, "%7");
+  // pane-focus-in on the target Pi itself must NOT disarm oneshot.
+  hookPeer.post({ type: "hook", event: "pane-focus-in", pane: "%7" });
+  await settle();
+  assert.equal(view.last.replying, "%7");
+  // Probe sends return_home -> slides focus back to sidebar and clears replying.
+  pSock.post({ type: "return_home" });
+  await settle();
+  assert.deepEqual(slides, [["%7", true], ["%7", false]]);
+  assert.equal(view.last.replying, undefined);
+  assert.equal(view.last.focused, true);
+  // Focusing sidebar via hook disarms a pending quick reply.
+  view.post({ type: "quick", id: "%7", sessionId: "abc" });
+  await settle();
+  hookPeer.post({ type: "hook", event: "pane-focus-in", pane: "%8" });
+  await settle();
+  assert.equal(pSock.last.type, "disarm_return");
+  assert.equal(view.last.replying, undefined);
+});

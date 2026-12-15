@@ -65,11 +65,11 @@ export default function piHome(pi) {
     const manager = ctx.sessionManager;
     const run = current = {
       sessionId: manager.getSessionId(), name: manager.getSessionName?.(), ctx,
-      pane: process.env.TMUX_PANE, compacting: false, waiters: new Set(),
+      pane: process.env.TMUX_PANE, compacting: false, returnArmed: false, waiters: new Set(),
     };
     function snapshot() {
       const percent = run.ctx.getContextUsage?.()?.percent;
-      return { type: "probe", pane: run.pane, sessionId: run.sessionId,
+      return { type: "probe", pane: run.pane, sessionId: run.sessionId, canReturn: true,
         name: oneLine(run.name || "").slice(0, 128), percent, ...run.status };
     }
     run.state = createState(status => {
@@ -82,6 +82,8 @@ export default function piHome(pi) {
       run.link = connect(snapshot, async (message, socket) => {
         if (current !== run) return;
         if (message.type === "seen") return run.state.event("seen");
+        if (message.type === "arm_return") { run.returnArmed = true; return; }
+        if (message.type === "disarm_return") { run.returnArmed = false; return; }
         const { id, text } = message;
         if (message.type !== "reply" || typeof id !== "string" || !/^[\w-]{1,80}$/.test(id)) return;
         try {
@@ -96,11 +98,24 @@ export default function piHome(pi) {
         } catch (error) {
           send(socket, { type: "reply_ack", id, ok: false, error: oneLine(error?.message || "Reply failed").slice(0, 160) });
         }
-      }, undefined, true);
+      }, () => { run.returnArmed = false; }, true);
     } catch { return shutdown(); } // Never prevent Pi from starting without a socket.
     run.unsubscribe = ctx.ui.onTerminalInput(data => {
+      if (run.returnArmed && (data === "\x1b" || data === "\x1b[27u") && !(run.ctx.ui.getEditorText?.() || "")) {
+        run.returnArmed = false;
+        run.link?.send({ type: "return_home" });
+        return { consume: true };
+      }
       if (data && !/^\x1b(?:\[[IO]|\[<|\[\?|\]|P)/.test(data)) run.state.event("seen");
     });
+  });
+  pi.on("input", (event, ctx) => {
+    if (!current) return;
+    current.ctx = ctx;
+    if (current.returnArmed && event?.source === "interactive") {
+      current.returnArmed = false;
+      current.link?.send({ type: "return_home" });
+    }
   });
   pi.on("before_agent_start", (_e, ctx) => {
     if (!current) return;

@@ -22,6 +22,7 @@ export function controller(send) {
       ui.items = m.items;
       ui.mode = m.mode;
       ui.activePane = m.activePane;
+      ui.replying = m.replying;
       ui.focused = m.focused;
       const focus = ui.items.find(t => t.id === m.select);
       if (focus) {
@@ -109,6 +110,7 @@ export function controller(send) {
       if (next) act("step", next.id);
     } else if (key === "/") act("search");
     else if (key === "l") act(frame.selected.group === "later" ? "restore" : "later");
+    else if (key === "r" || key === "i") act("quick");
     else if (["\r", "\n", "\t", "\x1b[C", "\x1bOC"].includes(key)) act("focus");
     else if ([" ", "q", "\x1b", "\x03"].includes(key)) act("back");
   }
