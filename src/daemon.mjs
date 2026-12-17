@@ -6,6 +6,7 @@ import { basename } from "node:path";
 import { hash, paths, receive, send, validPane, validText } from "./ipc.mjs";
 import { home, host, tmux } from "./tmux.mjs";
 import { oneLine } from "./state.mjs";
+import { recallService } from "./recall/service.mjs";
 
 const kinds = ["quiet", "working", "stopped", "asked", "prompt", "error"];
 const priority = ["", "working", "turn", "error"];
@@ -72,8 +73,32 @@ function probeState(m) {
     percent: Number.isFinite(m.percent) ? Math.round(m.percent) : undefined };
 }
 
-export function hub(mux) {
+export function hub(mux, recall = recallService()) {
   const probes = new Map(), views = new Map(), pending = new Map();
+  const searches = new Map(), queries = new Map();
+  let liveVersion = 0;
+  const liveFiles = () => [...probes.values()].map(p => p.sessionFile).filter(Boolean);
+  // Keep at most one running and one (latest) pending lookup per view.
+  async function history(socket, m) {
+    if (!views.has(socket)) return;
+    if (m.open) recall.sync();
+    const busy = queries.has(socket);
+    queries.set(socket, m);
+    if (busy) return;
+    while (queries.has(socket)) {
+      const job = queries.get(socket), version = liveVersion;
+      const query = oneLine(job.query).slice(0, 256);
+      let items = [], error;
+      try {
+        items = await recall.query({ query, limit: query ? 50 : 8, hideNoise: true, live: liveFiles() });
+      } catch {
+        error = "History unavailable";
+      }
+      if (queries.get(socket) !== job) continue;
+      queries.delete(socket);
+      if (version === liveVersion) send(socket, { type: "history", seq: job.seq, items, error });
+    }
+  }
   let panes = [], previous, pendingFollow = null, oneshot = null;
   let chain = Promise.resolve();
   function enqueue(fn) {
@@ -154,11 +179,12 @@ export function hub(mux) {
     const attached = views.size ? await mux.clients() : [];
     for (const [socket, pane] of views) {
       const side = panes.find(p => p.pane === pane && p.sidebar && !home(p.session));
-      send(socket, { ...snapshot, select: pane === focus ? select : undefined,
+      send(socket, { ...snapshot, select: pane === focus ? select : undefined, liveVersion, search: searches.get(pane),
         mode: side ? "sidebar" : "fullscreen", hostWin: side?.win,
         activePane: side && host(panes, side.win)?.pane,
         replying: side && oneshot?.side === side.pane ? oneshot.pane : undefined,
         focused: side ? side.active : attached.some(c => c.pane === pane) });
+      searches.delete(pane);
     }
     return snapshot;
   }
@@ -169,6 +195,7 @@ export function hub(mux) {
     send(job.view, { type: "reply_ack", ok, error: ok ? undefined : oneLine(error || "Reply failed").slice(0, 160) });
   }
   async function command(socket, m) {
+    if (m.type === "history") { void history(socket, m); return; }
     await scan();
     if (m.type === "status") return send(socket, await publish());
     if (m.type === "hook") {
@@ -186,12 +213,14 @@ export function hub(mux) {
       const side = panes.find(p => p.pane === m.pane && p.sidebar);
       return publish(m.pane, side ? host(panes, side.win)?.pane : attached && await mux.last(attached));
     }
-    if (m.type === "open" || m.type === "toggle") {
+    if (m.type === "open" || m.type === "toggle" || m.type === "search") {
       const client = m.client ? clients.find(c => c.name === m.client) :
         clients.length === 1 ? clients[0] : clients.find(c => c.pane === m.pane);
       if (!client) throw new Error("No matching tmux client");
       disarm();
-      const { view, select } = await mux.toggle(client, panes, m.type === "open", clients);
+      const { view, select } = await mux.toggle(client, panes, m.type !== "toggle", clients);
+      if (view && m.type === "search") searches.set(view, String(m.query ?? "").slice(0, 256));
+      else if (view) searches.delete(view);
       await scan();
       await publish(view, select);
       return send(socket, { type: "ok" });
@@ -203,6 +232,15 @@ export function hub(mux) {
       disarm();
       if (side) await mux.tuck(side, panes);
       else await mux.back(client, panes);
+      await scan();
+      return publish();
+    }
+    if (m.type === "revive") {
+      if (!m.fork && liveFiles().includes(m.path)) throw new Error("Session is already live");
+      const target = await mux.revive(client, panes, m);
+      disarm();
+      if (side) await mux.tuck(side, panes);
+      await mux.jump(client, target);
       await scan();
       return publish();
     }
@@ -294,7 +332,9 @@ export function hub(mux) {
           pane = m.pane;
           probes.get(pane)?.socket.destroy();
         }
-        probes.set(pane, { socket, state });
+        const sessionFile = typeof m.sessionFile === "string" ? m.sessionFile : "";
+        if (sessionFile !== (probes.get(pane)?.sessionFile || "")) liveVersion++;
+        probes.set(pane, { socket, state, sessionFile });
         await publish();
       } else if (pane) {
         if (m.type === "reply_ack" && pending.get(m.id)?.target === socket) finish(m.id, m.ok === true, m.error);
@@ -320,11 +360,13 @@ export function hub(mux) {
     socket.once("close", () => enqueue(async () => {
       const viewPane = views.get(socket);
       views.delete(socket);
+      queries.delete(socket);
       if (oneshot && (oneshot.pane === pane || oneshot.side === viewPane)) disarm(false);
       for (const [id, job] of pending) {
         if (job.target === socket || job.view === socket) finish(id, false, "Disconnected; check Pi before retrying");
       }
       if (probes.get(pane)?.socket !== socket) return;
+      if (probes.get(pane).sessionFile) liveVersion++;
       probes.delete(pane);
       await scan();
       await publish();
@@ -344,7 +386,7 @@ export function hub(mux) {
     }).catch(error => console.error(error.message));
   }
   const refresh = () => enqueue(async () => { await scan(); if (!await follow()) return publish(); });
-  return { attach, notify, refresh, close: () => { disarm(); mux.close?.(); } };
+  return { attach, notify, refresh, close: () => { disarm(); recall.close?.(); return mux.close?.(); } };
 }
 
 export async function daemon() {
@@ -360,7 +402,8 @@ export async function daemon() {
     throw error;
   }
   let service;
-  service = hub(tmux(server, line => service?.notify(line)));
+  const recall = recallService();
+  service = hub(tmux(server, line => service?.notify(line)), recall);
   process.once("exit", () => service.close());
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(signal, () => process.exit(0));
   const listener = createServer(service.attach);
@@ -376,6 +419,7 @@ export async function daemon() {
     rmSync(socket, { force: true });
     listener.listen(socket);
     await once(listener, "listening");
+    recall.start();
   } catch (error) {
     await service.close();
     watcher?.close();

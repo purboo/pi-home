@@ -183,11 +183,13 @@ test("real extension socket, main activity filter, keyboard, busy delivery, reco
   Object.assign(process.env, { HOME: home, TMUX: "/example,3,0", TMUX_PANE: "%7" });
   const server = createServer();
   const pi = new EventEmitter(), calls = [];
-  let input, pending = false;
+  let input, pending = false, recall;
+  pi.registerCommand = (name, command) => { if (name === "recall") recall = command; };
   pi.events = new EventEmitter();
   const ctx = { hasUI: true, hasPendingMessages: () => pending,
     ui: { onTerminalInput(fn) { input = fn; return () => { input = null; }; } },
-    sessionManager: { getSessionId: () => "abc", getBranch: () => [{ message: { role: "assistant", content: "done" } }] } };
+    sessionManager: { getSessionId: () => "abc", getSessionFile: () => "/sessions/live.jsonl",
+      getBranch: () => [{ message: { role: "assistant", content: "done" } }] } };
   pi.sendUserMessage = (...args) => {
     calls.push(args);
     if (args[1]?.deliverAs === "followUp") pending = true;
@@ -212,7 +214,15 @@ test("real extension socket, main activity filter, keyboard, busy delivery, reco
   const initial = accept();
   pi.emit("session_start", {}, ctx);
   const a = await initial;
-  assert.equal((await next(a)).kind, "stopped");
+  const initialProbe = await next(a);
+  assert.equal(initialProbe.kind, "stopped");
+  assert.equal(initialProbe.sessionFile, "/sessions/live.jsonl");
+  const commandPeer = accept();
+  const request = recall.handler("  find this  ", ctx);
+  const command = await commandPeer;
+  assert.deepEqual(await next(command), { type: "search", pane: "%7", query: "find this" });
+  send(command, { type: "ok" });
+  await request;
   pi.events.emit("durable-subagents:activity", { sessionId: "other", working: 5 });
   input("x");
   assert.equal((await next(a)).seen, true);
@@ -232,6 +242,63 @@ test("real extension socket, main activity filter, keyboard, busy delivery, reco
   pi.emit("session_shutdown");
   assert.equal(input, null);
   await once(b, "close");
+  delete process.env.TMUX;
+  let notice;
+  await recall.handler("", { ui: { notify: text => { notice = text; } } });
+  assert.match(notice, /inside tmux/);
+});
+
+test("search reaches a newly attached view once; pending and failed history never block Live or race probe replacement", async () => {
+  const rows = [pane, { ...pane, pane: "%8", active: true, sidebar: true }];
+  const clients = [{ name: "desk", pane: "%8", session: "work", width: 150 }];
+  const gate = Promise.withResolvers(), calls = [], actions = [];
+  const service = hub({ panes: () => rows, options() {}, clients: () => clients,
+    toggle(client, list, open) { assert.equal(open, true); return { view: "%8", select: "%7" }; },
+    slide() { actions.push("slide"); },
+    revive(c, list, m) { actions.push([m.path, m.fork]); return "%11"; },
+    tuck() { actions.push("tuck"); }, jump(c, target) { actions.push([c.name, target]); },
+  }, {
+    sync() { actions.push("sync"); },
+    query(opts) {
+      calls.push(opts);
+      if (calls.length === 1) return gate.promise;
+      if (opts.query === "bad") throw Error("sqlite failure");
+      return [];
+    },
+  });
+  const cli = new Peer(), view = new Peer(), source = new Peer();
+  for (const peer of [cli, view, source]) service.attach(peer);
+  source.post({ ...probe, sessionFile: "first.jsonl" });
+  cli.post({ type: "search", client: "desk", query: "needle" });
+  view.post({ type: "watch", pane: "%8" });
+  await settle();
+  assert.equal(cli.last.type, "ok");
+  assert.equal(view.last.search, "needle");
+  view.post({ type: "history", seq: 1, query: "", open: true });
+  view.post({ type: "peek", id: "%7", sessionId: probe.sessionId });
+  source.post({ ...probe, sessionFile: "second.jsonl" });
+  await settle();
+  assert.deepEqual(calls[0], { query: "", live: ["first.jsonl"], hideNoise: true, limit: 8 });
+  assert.deepEqual(actions, ["sync", "slide"]);
+  assert.equal(view.last.search, undefined);
+  assert.equal(view.last.liveVersion, 2);
+  gate.resolve([{ path: "second.jsonl" }]);
+  await settle();
+  assert.equal(view.last.type, "snapshot");
+  view.post({ type: "history", seq: 2, query: "bad" });
+  await settle();
+  assert.deepEqual(calls[1].live, ["second.jsonl"]);
+  assert.match(view.last.error, /History unavailable/);
+  view.post({ type: "revive", path: "second.jsonl", fork: false });
+  await settle();
+  assert.match(view.last.error, /already live/);
+  view.post({ type: "revive", path: "other.jsonl", fork: true });
+  await settle();
+  assert.deepEqual(actions.slice(2), [["other.jsonl", true], "tuck", ["desk", "%11"]]);
+  clients[0].pane = "%7";
+  view.post({ type: "revive", path: "other.jsonl", fork: false });
+  await settle();
+  assert.match(view.last.error, /no longer active/);
 });
 
 test("reply ack returns ok:false during compaction or when void sendUserMessage silently rejects", { timeout: 6000 }, async t => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { createConnection } from "node:net";
 import { once } from "node:events";
@@ -19,6 +19,8 @@ mkdirSync(".scratch", { recursive: true });
 const tmp = mkdtempSync(`${process.cwd()}/.scratch/s-`);
 const name = `pi-home-test-${process.pid}`;
 Object.assign(process.env, { HOME: tmp, TMUX_TMPDIR: tmp, XDG_CONFIG_HOME: tmp, XDG_DATA_HOME: tmp,
+  PI_CODING_AGENT_DIR: `${tmp}/agent`, PI_RECALL_SESSIONS_DIR: `${tmp}/agent/sessions`, PI_RECALL_DB: `${tmp}/agent/recall/index.sqlite`,
+  PATH: `${tmp}:${process.env.PATH}`,
   XDG_CACHE_HOME: tmp, XDG_STATE_HOME: tmp, TERM: "xterm-256color" });
 const exec = (file, args, input) => execFileSync(file, args, { input, timeout: 5000, encoding: "utf8" }).trim();
 const tm = (...args) => exec("tmux", ["-L", name, "-f", "/dev/null", ...args]);
@@ -45,6 +47,12 @@ async function attach(session, cols) {
 }
 let socket;
 try {
+  const dir = `${process.env.PI_RECALL_SESSIONS_DIR}/test`;
+  mkdirSync(dir, { recursive: true });
+  const archive = [{ type: "session", id: "closed", cwd: tmp }, ...["Find archivedneedle", "Solve the rendering issue"].map(content =>
+    ({ type: "message", message: { role: "user", content } }))];
+  for (const file of ["live", "closed"]) writeFileSync(`${dir}/${file}.jsonl`, archive.map(row => JSON.stringify(row)).join("\n"));
+  writeFileSync(`${tmp}/pi`, '#!/bin/sh\nprintf "reopened %s %s\\n" "$1" "$2"\nexec sleep 60\n', { mode: 0o700 });
   tm("new-session", "-d", "-s", "main", "-n", "4pr", "sleep", "60");
   tm("new-session", "-d", "-s", "exp", "-n", "build", "sleep", "60");
   tm("new-session", "-d", "-s", "phone", process.execPath, "-e",
@@ -67,7 +75,7 @@ try {
     send(peer, { type: "probe", pane, sessionId: pane, ...state });
     return peer;
   }
-  const reply = await probe("%0", { name: "aside:aside-3", kind: "stopped", text: "完成了。", percent: 42, canReturn: true });
+  const reply = await probe("%0", { sessionFile: `${dir}/live.jsonl`, name: "aside:aside-3", kind: "stopped", text: "完成了。", percent: 42, canReturn: true });
   await probe("%1", { kind: "working", action: "running bash" });
   const status = () => info("%0", "#{E:window-status-format} #{@pi_home_ready}");
   await until(() => status().includes("1 ready"), "ready");
@@ -197,6 +205,21 @@ try {
   assert.equal(view(phone), "%2");
   assert.equal(view(desk), "%2");
   console.log("attached final window survived both moves:", clients());
+  tm("switch-client", "-c", desk, "-t", "=main");
+  terminals[0].stdin.write("\x02P");
+  await until(() => view(desk) === side && capture(side).includes("RECENT"), "prefix P opens recent");
+  cli("search", desk, "--query", "archivedneedle");
+  await until(() => /HISTORY · 1[^]*\[ Revive \][^]*╭[^]*Solve the rendering issue/.test(capture(side)), "history excludes live probe");
+  assert.equal(info(side, "#S:#{window_id}"), "main:@0");
+  key("Enter");
+  await until(() => info(side, "#S") === "@pi-home" && capture(view(desk)).includes("reopened --session"), "revive enters full width");
+  assert.equal(info(view(desk), "#S:#{pane_width}"), "main:174");
+  cli("search", phone, "--query", "archivedneedle");
+  await until(() => /\[ Revive \][^]*╭[^]*Solve the rendering issue/.test(capture(mobile)), "mobile history preview");
+  tm("send-keys", "-t", mobile, "C-f");
+  await until(() => view(phone) !== mobile && capture(view(phone)).includes("reopened --fork"), "mobile fork");
+  assert.equal(info(view(phone), "#S"), "phone");
+  console.log("Live dedup, desktop revive and mobile fork: OK");
 } finally {
   for (const peer of probes) peer.destroy();
   try { tm("kill-server"); } finally {

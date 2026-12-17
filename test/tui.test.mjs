@@ -95,7 +95,7 @@ test("split SGR, single tap peek, active tap focus, turn/work Later and header R
   assert.deepEqual(sent.map(m => m.type), ["peek", "focus", "later", "later", "peek", "restore", "enter"]);
 });
 
-test("fullscreen mobile live peek: 1st tap peeks, 2nd tap or preview tap opens, search hides preview", t => {
+test("fullscreen mobile live peek: 1st tap peeks, 2nd tap or preview tap opens, search keeps live preview", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { draw, update, keys, sent, ui, tap } = start([work, later], "fullscreen");
   assert.match(plain(draw().ansi), /tap box to open/);
@@ -109,7 +109,7 @@ test("fullscreen mobile live peek: 1st tap peeks, 2nd tap or preview tap opens, 
   update({ type: "snapshot", mode: "fullscreen", items: [error, turn, work, later], activePane: turn.id });
   assert.equal(draw().selected.id, work.id);
   keys("/\x1b[200~bld\x1b[201~");
-  assert.equal(draw().hasPreview, false);
+  assert.equal(draw().hasPreview, true);
   assert.equal(draw().selected.id, error.id);
   keys("\x1b");
   t.mock.timers.tick(45);
@@ -210,9 +210,77 @@ test("scroll remaps hit targets and leaves the footer inert", () => {
   assert.deepEqual(sent.map(m => m.id), ["%4"]);
 });
 
-test("snippet reserves only Space and the two status targets", () => {
+test("snippet reserves Space, P and the two status targets", () => {
   const text = snippet();
+  assert.match(text, /^bind-key P run-shell -b "'.+' search '#\{client_name\}'"$/m);
   assert.deepEqual(text.match(/^bind (?:-n )?\w+/gm), ["bind Space", "bind -n MouseDown1StatusLeft", "bind -n MouseDown1StatusRight"]);
   assert.match(text, /#\[fg=#1e1e2e,bg=#89b4fa,bold\] Home #\[default\] #\[fg=#b4befe,bold\]#S #\[fg=#585b70\]› #\[default\]/);
   assert.match(text, /#\{e\|<:#\{client_width\},115\}/);
+});
+
+const closed = { path: "/sessions/closed.jsonl", title: "History test", cwd: "/work/editor", project: "editor",
+  updated: Date.now() - 172800000, turns: 8, snippet: "fix 测试", preview: Array.from({ length: 14 }, (_, i) => `Pi: fix 测试 ${i}`) };
+
+test("search debounces, rejects stale replies, selects and scrolls 48-col history without sliding", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { draw, sent, keys, update, ui, tap } = start([turn, work]);
+  const home = draw().ansi;
+  keys("/");
+  assert.match(plain(draw().ansi), /LIVE.*RECENT/);
+  t.mock.timers.tick(60);
+  assert.deepEqual(sent[0], { type: "history", query: "", open: true, seq: 1 });
+  update({ type: "history", seq: 1, items: [closed] });
+  keys("\x1b[B\x1b[B");
+  t.mock.timers.tick(100);
+  assert.equal(sent.length, 1);
+  assert.equal(draw().selected.path, closed.path);
+  assert.match(plain(draw().ansi), /editor · 2d ago.*╭.*测试 13.*╰/);
+  keys("\x15");
+  assert.doesNotMatch(plain(draw().ansi), /测试 13/);
+  keys("\x04");
+  assert.match(plain(draw().ansi), /测试 13/);
+  keys("fix");
+  t.mock.timers.tick(59);
+  assert.equal(sent.length, 1);
+  update({ type: "history", seq: 1, items: [closed] });
+  assert.equal(draw().visible.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(sent.at(-1).query, "fix");
+  update({ type: "history", seq: sent.at(-1).seq, items: [closed] });
+  draw();
+  const { ansi } = render(ui, 48, 26);
+  assert.match(plain(ansi), /HISTORY · 1.*\[ Revive \].*╭.*测试 0.*\^f fork · \^u\/\^d · Esc.*╯/);
+  assert.match(ansi, /38;2;249;226;175;[^m]+mfix/);
+  for (const [, code] of ansi.matchAll(/\x1b\[\d+;1H(.*?)(?=\x1b\[\d+;\d+H|$)/g)) assert.ok(width(plain(code)) <= 48);
+  keys("\x04");
+  assert.doesNotMatch(plain(draw().ansi), /测试 0/);
+  keys("\x06\r");
+  tap(ui.selected, 47);
+  const { path, title, cwd } = closed;
+  assert.deepEqual(sent.slice(2), [true, false, false].map(fork => ({ type: "revive", path, title, cwd, fork })));
+  keys("\x1b");
+  t.mock.timers.tick(45);
+  assert.equal(ui.search, null);
+  assert.equal(draw().ansi, home);
+});
+
+test("mobile direct search: live capture, history second tap and preview tap, no stale live output", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { draw, sent, update, ui, tap, requestPreview, keys } = start([turn], "fullscreen");
+  update({ search: "", select: turn.id });
+  t.mock.timers.tick(60);
+  update({ type: "history", seq: sent[0].seq, items: [closed] });
+  update({ type: "preview", id: turn.id, lines: ["Live output"] });
+  assert.match(plain(draw().ansi), /Live output/);
+  tap(`history:${closed.path}`);
+  requestPreview();
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(plain(draw().ansi), /Live output/);
+  tap(ui.selected);
+  keys("\x1b[<0;10;30M");
+  assert.deepEqual(sent.slice(1).map(m => m.type), ["revive", "revive"]);
+  update({ liveVersion: 2 });
+  assert.equal(draw().visible.length, 1);
+  keys("\r");
+  assert.equal(sent.at(-1).type, "enter");
 });

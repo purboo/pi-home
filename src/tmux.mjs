@@ -1,6 +1,10 @@
 import { execFile, spawn } from "node:child_process";
+import { access, constants, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { bin, hash } from "./ipc.mjs";
+import { defaultSessionsRoot } from "./recall/paths.mjs";
 
 export const home = name => /^@pi-home(?:-[\da-f]+)?$/.test(name);
 const format = fields => fields.map(field => `#{${field}}`).join("\t");
@@ -232,7 +236,7 @@ export function tmux(server, onChange) {
     if (client.width < 115) {
       if (inHome) {
         if (!open) await back(client, list);
-        return {};
+        return open ? { view: client.pane } : {};
       }
       const docked = list.find(p => p.sidebar && p.win === client.win);
       if (docked && !attached.some(c => c.name !== client.name && c.win === client.win && c.width >= 115)) {
@@ -275,7 +279,53 @@ export function tmux(server, onChange) {
     return { view: side.pane, select: target.pane };
   }
 
-  const regular = name => Boolean(name) && !home(name) && name !== "@later";
+  const regular = name => Boolean(name) && !name.startsWith("@pi-home") && name !== "@later";
+  async function resolvePi() {
+    const dirs = [
+      ...(process.env.PATH || "").split(delimiter),
+      join(homedir(), ".bun", "bin"),
+      join(homedir(), ".local", "bin"),
+      "/usr/local/bin",
+      "/usr/bin",
+    ].filter(Boolean);
+    const seen = new Set();
+    for (const dir of dirs) {
+      if (seen.has(dir)) continue;
+      seen.add(dir);
+      const candidate = join(dir, "pi");
+      if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
+    }
+    throw new Error("Could not find executable 'pi' in PATH, ~/.bun/bin, or ~/.local/bin");
+  }
+  async function revive(client, list, { path, title, cwd, fork }) {
+    if (typeof path !== "string" || !path.endsWith(".jsonl") || !isAbsolute(path)) throw new Error("Invalid session path");
+    const [root, file] = await Promise.all([realpath(defaultSessionsRoot()), realpath(path)]);
+    if (relative(root, file).startsWith("../") || !file.endsWith(".jsonl") || !(await stat(file)).isFile()) {
+      throw new Error("Invalid session file");
+    }
+    await access(file, constants.R_OK);
+    const piBin = await resolvePi();
+    const panePath = [...new Set([
+      dirname(piBin), dirname(process.execPath),
+      ...(process.env.PATH || "").split(delimiter),
+      join(homedir(), ".bun", "bin"), join(homedir(), ".local", "bin"),
+      "/usr/local/bin", "/usr/bin", "/bin",
+    ].filter(Boolean))].join(delimiter);
+    if (typeof cwd !== "string" || !isAbsolute(cwd) || !await stat(cwd).then(s => s.isDirectory(), () => false)) cwd = homedir();
+    const clean = String(title || "").replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^-+|-+$/g, "") || "pi";
+    const name = [...(fork ? "fork-" : "") + clean].slice(0, 22).join("");
+    const candidates = list.filter(p => regular(p.session));
+    let dest = candidates.find(p => p.session === client.session);
+    if (!dest && client.key) {
+      const remembered = await last(client);
+      dest = candidates.find(p => p.pane === remembered);
+    }
+    dest ??= candidates[0];
+    const args = dest ? ["new-window", "-t", `${dest.sid}:`] : ["new-session", "-s", "main"];
+    // Multiple argv entries use tmux's direct execvp (no shell interpolation); -e ensures PATH finds node/pi.
+    return run(...args, "-d", "-P", "-F", "#{pane_id}", "-n", name, "-c", cwd.replaceAll("#", "##"),
+      "-e", `PATH=${panePath}`, piBin, fork ? "--fork" : "--session", file);
+  }
   async function move(p, list, restore, next, caller) {
     if (restore !== (p.session === "@later") || home(p.session)) throw new Error("Window changed; refresh Home");
     let name = restore ? p.origin : "@later";
@@ -318,5 +368,5 @@ export function tmux(server, onChange) {
       if (temp && (committed || !(await clients()).some(c => c.session === name))) await run("kill-pane", "-t", temp);
     }
   }
-  return { panes, clients, options, border, last, toggle, back, jump, tuck, slide, move, capture, close };
+  return { panes, clients, options, border, last, toggle, back, jump, tuck, slide, move, revive, capture, close };
 }

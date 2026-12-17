@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { host, tmux } from "../src/tmux.mjs";
 
@@ -9,6 +9,7 @@ function isolated(t) {
   mkdirSync(".scratch", { recursive: true });
   const home = mkdtempSync(resolve(".scratch/m-"));
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, TMUX_TMPDIR: home };
+  env.PATH = `${home}:${env.PATH}`;
   delete env.TMUX;
   delete env.TMUX_PANE;
   delete env.DBUS_SESSION_BUS_ADDRESS;
@@ -20,8 +21,53 @@ function isolated(t) {
     try { run("kill-server"); } finally { rmSync(home, { recursive: true, force: true }); }
   });
   const mux = tmux(run("display-message", "-p", "#{socket_path}"));
-  return { mux, run };
+  return { mux, run, home };
 }
+
+test("revive passes literal argv, validates paths and chooses regular caller, remembered, first or new main", async t => {
+  const { mux, run, home } = isolated(t);
+  const root = resolve(home, "sessions");
+  mkdirSync(root);
+  const tmuxDir = dirname(execFileSync("which", ["tmux"], { encoding: "utf8" }).trim());
+  const minPath = [tmuxDir, "/usr/local/bin", "/usr/bin", "/bin"].join(delimiter);
+  for (const [key, value] of Object.entries({ HOME: home, PATH: minPath, PI_RECALL_SESSIONS_DIR: root })) {
+    const original = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
+  }
+  const bunBin = resolve(home, ".bun", "bin");
+  mkdirSync(bunBin, { recursive: true });
+  writeFileSync(resolve(bunBin, "pi"), `#!/bin/sh\nprintf '%s\\n' "$PWD" "$@" > "$HOME/$TMUX_PANE"\nexec sleep 20\n`, { mode: 0o700 });
+  const path = resolve(root, "it's $(false); #{pane_id}.jsonl");
+  writeFileSync(path, "{}");
+  const outside = resolve(home, "bad.jsonl");
+  writeFileSync(outside, "{}");
+  symlinkSync(outside, resolve(root, "link.jsonl"));
+  mkdirSync(resolve(root, "directory.jsonl"));
+  for (const invalid of [outside, resolve(root, "link.jsonl"), resolve(root, "directory.jsonl"), `${path}.txt`, "missing.jsonl"]) {
+    await assert.rejects(mux.revive({}, [], { path: invalid }), /Invalid session/);
+  }
+  run("new-session", "-d", "-s", "work", "sleep", "20");
+  run("new-session", "-d", "-s", "@later", "sleep", "20");
+  run("new-session", "-d", "-s", "@pi-home-extra", "sleep", "20");
+  const key = "@pi_home_last_test";
+  run("set-option", "-g", key, "%1");
+  async function launch(session, expected, fork = false) {
+    const target = await mux.revive({ session, key }, await mux.panes(), { path, title: "$$ '测试 / safe name!".repeat(3), cwd: fork ? path : root, fork });
+    const row = (await mux.panes()).find(p => p.pane === target);
+    assert.equal(row.session, expected);
+    assert.match(row.winName, /^[\p{L}\p{N}._-]{1,22}$/u);
+    await t.waitFor(() => assert.deepEqual(readFileSync(resolve(home, target), "utf8").trim().split("\n"),
+      [fork ? home : root, fork ? "--fork" : "--session", path]));
+  }
+  await launch("desk", "desk");
+  await launch("@later", "work", true);
+  run("set-option", "-g", key, "%2");
+  await launch("@pi-home-extra", "desk");
+  run("kill-session", "-t", "=desk");
+  run("kill-session", "-t", "=work");
+  await launch("@later", "main");
+});
 
 test("control client stays hidden, preserves literal frame markers and quotes, and reconnects after a move", async t => {
   const { mux, run } = isolated(t);

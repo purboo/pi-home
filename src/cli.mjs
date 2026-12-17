@@ -20,6 +20,7 @@ export function snippet() {
 set -g mouse on
 set -g focus-events on
 bind Space ${toggle}
+bind-key P run-shell -b "${command} search '#{client_name}'"
 bind -n MouseDown1StatusLeft ${toggle}
 bind -n MouseDown1StatusRight ${toggle}
 set -g status-left-length 30
@@ -33,12 +34,37 @@ ${hooks.map(event => `set-hook -g ${event}[817] "run-shell -b \\"${command} hook
 # tmux list-sessions -F '#S' | grep -Ev '^@(pi-home(-[0-9a-f]+)?|later)$' | fzf ... | xargs -r -I{} tmux switch-client -t '={}'`;
 }
 
+async function recall([action, ...args]) {
+  const { openDb } = await import("./recall/db.mjs");
+  const db = openDb();
+  try {
+    if (action === "sync") {
+      const { syncAllSessions } = await import("./recall/sync.mjs");
+      return syncAllSessions(db, { force: args.includes("--force") });
+    }
+    if (action === "stats") return db.prepare("SELECT count(*) AS sessions, sum(user_turns) AS turns, max(updated_at) AS latest FROM sessions").get();
+    if (action === "search" && args.length) {
+      const { querySessions } = await import("./recall/query.mjs");
+      return querySessions(db, { query: args.join(" ") });
+    }
+    throw new Error("Usage: pi-home recall sync [--force] | search <query...> | stats");
+  } finally { db.close(); }
+}
+
 export async function main([cmd, ...args]) {
   switch (cmd) {
     case "tmux-snippet": return console.log(args[0] === "--with-config" ? withConfig(readFileSync(0, "utf8")) : snippet());
     case "daemon": return (await import("./daemon.mjs")).daemon();
     case "tui": return (await import("./tui.mjs")).tui();
     case "status": return console.log(JSON.stringify(await request({ type: "status" }), null, 2));
+    case "recall": return console.log(JSON.stringify(await recall(args), null, 2));
+    case "search": {
+      const index = args.indexOf("--query");
+      const query = index < 0 ? "" : args.splice(index, 2)[1];
+      if (query == null || args.length > 1) throw new Error("Usage: pi-home search [client_name] [--query <q>]");
+      await request({ type: cmd, client: args[0], pane: process.env.TMUX_PANE, query });
+      return;
+    }
     case "hook":
       await request({ type: "hook", event: args[0], pane: args[1] || process.env.TMUX_PANE });
       return;
@@ -47,6 +73,6 @@ export async function main([cmd, ...args]) {
       return;
     default:
       if (cmd && !["-h", "--help", "help"].includes(cmd)) throw new Error("Unknown command");
-      console.log("pi-home toggle|open [client_name] | tui | daemon | hook <event> [pane] | status | tmux-snippet");
+      console.log("pi-home toggle|open|search [client_name] [--query <q>] | recall sync [--force] | recall search <query...> | recall stats | tui | daemon | hook <event> [pane] | status | tmux-snippet");
   }
 }

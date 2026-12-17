@@ -15,6 +15,14 @@ Window titles take precedence over probe names (generic shell/process titles fal
 - **WORKING**: live main tool/action and age, or active/queued durable subagents while the main agent is idle, plus Pi's reported context usage `%`.
 - **Later**: press `l` (or tap `[ Later ]`) on any `YOUR TURN` or `WORKING` window to park it in `@later` while keeping Pi running and recording its original session in `@pi_home_origin`. Expanding `Later` lets you live-peek parked windows without restoring them; `l` or `[ Restore ]` moves the whole window back to its origin session (recreating it if gone).
 
+## Search
+
+Press `/` in Home, `Ctrl+b P` (tmux prefix + `P`) anywhere, or `/recall [query]` in Pi. Live windows come first, followed by up to eight recently closed conversations. Type to search history in English or CJK. Live sessions reported by Pi are excluded from history.
+
+Use `↑`/`↓` to select. History previews stay in the sidebar or the mobile preview box; `Ctrl-U`/`Ctrl-D` scroll. `Enter` revives the session in a new full-width window, `Ctrl-F` forks it, and `Esc` returns to Home. On mobile, tap the selected row or preview to revive.
+
+The daemon incrementally indexes session files in the background using Node's built-in SQLite. The local index contains conversation excerpts. Defaults: `~/.pi/agent/sessions` and `~/.pi/agent/recall/index.sqlite`. Override with `PI_CODING_AGENT_DIR`, or individually with `PI_RECALL_SESSIONS_DIR` and `PI_RECALL_DB`.
+
 ## Integration
 
 The package exposes `./src/extension.ts` for Pi and `bin/pi-home` for tmux. Generate a tmux config snippet without mutating your config automatically:
@@ -35,6 +43,8 @@ pi-home tmux-snippet --with-config < ~/.tmux.conf
 
 - `pi-home toggle [client_name]` — open sidebar / return focus to sidebar / hide sidebar
 - `pi-home open [client_name]` — open Home
+- `pi-home search [client_name] [--query <q>]` — open Home in search mode
+- `pi-home recall sync [--force]`, `pi-home recall search <query...>`, `pi-home recall stats` — index, search or inspect the local archive as JSON without tmux
 - `pi-home status` — print current JSON snapshot
 - `pi-home tmux-snippet [--with-config]` — print tmux integration snippet
 

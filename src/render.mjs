@@ -97,31 +97,44 @@ function detail(t, now) {
   return (t.action || t.kind) + (t.since != null ? ` · ${age}` : "");
 }
 
+function age(updated, now) {
+  const s = Math.max(0, Math.floor((now - updated) / 1000));
+  return (s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`) + " ago";
+}
+
 // Coordinates are zero-based terminal cells. Drawing and hit testing use the same layout.
 export function render(ui, cols, rows, now = Date.now()) {
   const span = cols - 4, bottom = rows - 1;
-  const search = ui.query.trim(), filtered = ui.items.filter(t => matches(t, search));
+  const searching = ui.search != null, search = (ui.search ?? "").trim();
+  const filtered = ui.items.filter(t => matches(t, search));
+  const history = searching ? ui.history ?? [] : [];
+  const pattern = search && new RegExp(search.split(/\s+/).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "giu");
   const group = name => filtered.filter(t => t.group === name);
   const turns = group("turn"), work = group("work"), quiet = group("quiet"), later = group("later");
-  const expanded = ui.expanded || search;
-  const visible = [...turns, ...work, ...quiet, { id: "later" }, ...(expanded ? later : [])];
-  const selected = visible.find(t => t.id === ui.selected) ?? visible.find(t => t.group) ?? visible[0];
-  const hasPreview = ui.mode === "fullscreen" && !ui.search && rows >= 18 && Boolean(selected?.group);
-  const compact = hasPreview;
-  const previewH = hasPreview ? Math.max(8, Math.min(rows - 8, Math.round((rows - 2) * .64))) : 0;
+  const expanded = ui.expanded;
+  const live = [...turns, ...work, ...quiet, ...later];
+  const visible = searching ? [...live, ...history] : [...turns, ...work, ...quiet, { id: "later" }, ...(expanded ? later : [])];
+  const selected = visible.find(t => t.id === ui.selected) ?? visible.find(t => t.group) ?? visible[0] ?? { id: "" };
+  const closed = selected.group === "history", mobile = ui.mode === "fullscreen";
+  const hasPreview = (mobile && rows >= 18 && Boolean(selected.group)) || (closed && rows >= 13);
+  const compact = mobile && hasPreview;
+  const previewH = !hasPreview ? 0 : !mobile ? Math.min(9, rows - 6) : Math.max(8, Math.min(rows - 8, Math.round((rows - 2) * .64)));
   const listBottom = hasPreview ? rows - previewH : bottom;
+  let offset;
+  const historyHint = "↑↓ · ↵ revive · ^f fork · ^u/^d · Esc";
   const tone = t => t.kind === "error" ? "red" : t.group === "turn" ? "warm" : t.group === "work" ? "blue" : t.group === "later" ? "lavender" : "muted";
   const lines = [], fixed = new Map(), hits = [], fixedHits = [], positions = new Map();
-  function put(y, x, size, value, fg = "text", bg = "base", bold = false) {
+  function put(y, x, size, value, fg = "text", bg = "base", bold = false, highlight = false) {
     const n = Math.min(size, cols - x);
     if (n < 1 || x < 0) return;
     const text = clip(String(value).replace(/[\p{Cc}\p{Bidi_Control}]/gu, " "), n);
-    (lines[y] ??= []).push({ x, code: paint(text + " ".repeat(n - width(text)), fg, bg, bold) });
+    const label = highlight && pattern ? text.replace(pattern, m => paint(m, "warm", bg, true) + paint("", fg, bg, bold)) : text;
+    (lines[y] ??= []).push({ x, code: paint(label + " ".repeat(n - width(text)), fg, bg, bold) });
   }
   function hit(y, x, w, h, type, id) { hits.push({ x, y, w, h, type, id }); }
   const box = Math.floor(cols / 3);
   put(0, 2, span - box, "Pi Home", "text", "base", true);
-  put(0, cols - 2 - box, box, ui.search ? ` ${take(ui.query, box - 2, true)}▏` : ` ${ui.query || "/ Search"}`, ui.search ? "blue" : "muted", "mantle");
+  put(0, cols - 2 - box, box, searching ? ` ${take(ui.search, box - 2, true)}▏` : " / Search", searching ? "blue" : "muted", "mantle");
   hit(0, cols - 2 - box, box, 1, "search");
   let y = compact ? 1 : 2;
   function row(t) {
@@ -171,26 +184,46 @@ export function render(ui, cols, rows, now = Date.now()) {
     }
     y += h;
   }
-  for (const [label, list] of [["YOUR TURN", turns], ["WORKING", work], ["QUIET", quiet]]) {
+  const groups = searching ? [["LIVE", live]] : [["YOUR TURN", turns], ["WORKING", work], ["QUIET", quiet]];
+  for (const [label, list] of groups) {
     if (!list.length) continue;
     put(y++, 2, span, label, list === turns ? "warm" : "soft", "base", true);
     list.forEach(row);
     y += compact ? 1 : 2;
   }
-  if (!filtered.length) put(y++, 2, span, search ? "No matching windows." : "No Pi windows.", "sub");
-  const pinLater = compact && !expanded;
+  const pinLater = !searching && compact && !expanded;
   const scrollBottom = listBottom - Number(pinLater);
-  y = Math.max(y - Number(compact), listBottom - 1 - (expanded ? later.length * (compact ? 1 : 2) : 0));
-  positions.set("later", { y, h: 1 });
-  hit(y, 0, cols, 1, "expand", "later");
-  const laterSel = selected.id === "later" && !(ui.mode === "sidebar" && ui.focused === false);
-  const laterBg = laterSel ? "selected" : "base";
-  put(y, 0, cols, laterSel ? "▎" : "", "blue", laterBg, true);
-  put(y++, 2, span, `Later (${later.length})  ${expanded || compact ? "" : later.map(t => t.name).join(" · ")}`,
-    laterSel ? "bright" : "sub", laterBg, true);
-  if (expanded) later.forEach(row);
+  if (searching) {
+    put(y++, 2, span, search ? `HISTORY · ${history.length}` : "RECENT", "soft", "base", true);
+    for (const t of history) {
+      const sel = t === selected, bg = sel ? "selected" : "base", button = "[ Revive ]";
+      positions.set(t.id, { y, h: 3 });
+      hit(y, 0, cols, 3, "open", t.id);
+      for (let i = 0; i < 3; i++) put(y + i, 0, cols, sel ? "▎" : "", "lavender", bg);
+      put(y, 2, span - (sel ? button.length + 1 : 0), t.title, sel ? "bright" : "text", bg, true, true);
+      if (sel) {
+        const x = cols - 2 - button.length;
+        put(y, x, button.length, button, "bright", bg, true);
+        hit(y, x, button.length, 1, "enter", t.id);
+      }
+      put(y + 1, 2, span, `${t.project} · ${age(t.updated, now)}`, "lavender", bg, false, true);
+      put(y + 2, 2, span, t.snippet, "sub", bg, false, true);
+      y += 3;
+    }
+  } else {
+    if (!filtered.length) put(y++, 2, span, "No Pi windows.", "sub");
+    y = Math.max(y - Number(compact), listBottom - 1 - (expanded ? later.length * (compact ? 1 : 2) : 0));
+    positions.set("later", { y, h: 1 });
+    hit(y, 0, cols, 1, "expand", "later");
+    const laterSel = selected.id === "later" && !(ui.mode === "sidebar" && ui.focused === false);
+    const laterBg = laterSel ? "selected" : "base";
+    put(y, 0, cols, laterSel ? "▎" : "", "blue", laterBg, true);
+    put(y++, 2, span, `Later (${later.length})  ${expanded || compact ? "" : later.map(t => t.name).join(" · ")}`,
+      laterSel ? "bright" : "sub", laterBg, true);
+    if (expanded) later.forEach(row);
+  }
   if (hasPreview) {
-    fixedHits.push({ x: 0, y: listBottom, w: cols, h: previewH, type: "focus", id: selected.id });
+    if (mobile) fixedHits.push({ x: 0, y: listBottom, w: cols, h: previewH, type: closed ? "enter" : "focus", id: selected.id });
     const border = text => paint(text, "border", "mantle");
     function edge(y, left, right, label, color, action, type) {
       const button = action && cols >= action.length + 9 ? action : "";
@@ -202,18 +235,28 @@ export function render(ui, cols, rows, now = Date.now()) {
       fixed.set(y, [{ x: 0, code }]);
       if (button && type) fixedHits.push({ x, y, w: button.length, h: 1, type, id: selected.id });
     }
-    edge(listBottom, "╭", "╮", `● ${selected.name} · ${selected.at}`, tone(selected), "Open ↗");
+    if (closed) edge(listBottom, "╭", "╮", `${selected.project} · ${age(selected.updated, now)} · ${selected.turns} turns`, "lavender");
+    else edge(listBottom, "╭", "╮", `● ${selected.name} · ${selected.at}`, tone(selected), "Open ↗");
     const bodyRows = previewH - 2, bodyWidth = Math.max(0, span);
-    const raw = ui.preview?.id === selected.id ? ui.preview.lines : [];
-    const content = raw.length ? raw : [ui.preview?.id === selected.id ? "(empty)" : "Loading live output…"];
+    const raw = closed ? selected.preview : ui.preview?.id === selected.id ? ui.preview.lines : [];
+    const content = raw.length ? raw : [closed ? selected.snippet : ui.preview?.id === selected.id ? "(empty)" : "Loading live output…"];
     const state = { fg: "", weight: "" };
-    const wrapped = content.flatMap(line => wrapAnsi(line, bodyWidth, state)).slice(-bodyRows);
+    const wrapped = content.flatMap(line => {
+      if (closed) {
+        line = line.replace(escapes, "");
+        if (pattern) line = line.replace(pattern, m => `\x1b[1;38;2;${rgb("warm")}m${m}\x1b[0m`);
+      }
+      return wrapAnsi(line, bodyWidth, state);
+    });
+    const max = Math.max(0, wrapped.length - bodyRows);
+    if (closed) offset = Math.max(0, Math.min(max, ui.offset ?? (search ? 0 : max)));
     for (let i = 0; i < bodyRows; i++) {
-      const code = border("│ ") + (wrapped[i] ?? " ".repeat(bodyWidth)) + border(" │");
+      const code = border("│ ") + (wrapped[i + (offset ?? max)] ?? " ".repeat(bodyWidth)) + border(" │");
       fixed.set(listBottom + 1 + i, [{ x: 0, code }]);
     }
     const parked = selected.group === "later";
     if (ui.error) edge(bottom, "╰", "╯", ui.error, "red");
+    else if (closed) edge(bottom, "╰", "╯", historyHint, "muted");
     else edge(bottom, "╰", "╯", "tap box to open", "muted", parked ? "[ Restore ]" : "[ Later ]", parked ? "restore" : "later");
   }
   const replying = ui.mode === "sidebar" && ui.focused === false && ui.replying && ui.replying === ui.activePane;
@@ -222,11 +265,12 @@ export function render(ui, cols, rows, now = Date.now()) {
       : ui.focused === false ? "in Pi · M-0 or ^b Space back to list"
       : "↑↓ · i type · ↵ enter · l later · Esc hide")
     : "tap open · l later";
-  put(-1, 2, span, ui.error || hint, ui.error ? "red" : replying ? "warm" : "muted");
+  const footer = searching ? (closed ? historyHint : "↑↓ · ↵ enter · Esc") : hint;
+  put(-1, 2, span, ui.error || footer, ui.error ? "red" : replying ? "warm" : "muted");
   const maxScroll = Math.max(0, y - listBottom);
   let scroll = Math.max(0, Math.min(ui.scroll, maxScroll));
   const spot = positions.get(selected.id);
-  if (ui.reveal) scroll = Math.max(0, Math.min(spot.y - 1, Math.max(scroll, spot.y + spot.h - scrollBottom)));
+  if (ui.reveal && spot) scroll = Math.max(0, Math.min(spot.y - 1, Math.max(scroll, spot.y + spot.h - scrollBottom)));
   const listRow = i => pinLater && i === scrollBottom ? positions.get("later").y : i === 0 ? 0 : i + scroll;
   const output = Array.from({ length: rows }, (_, i) => {
     const entries = fixed.get(i) ?? (i === bottom ? lines[-1] : lines[listRow(i)]);
@@ -239,5 +283,5 @@ export function render(ui, cols, rows, now = Date.now()) {
     y = listRow(y);
     return hits.findLast(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h);
   }
-  return { ansi: `\x1b[?2026h${output.join("")}\x1b[0m\x1b[?2026l`, visible, selected, scroll, maxScroll, locate, positions, hasPreview };
+  return { ansi: `\x1b[?2026h${output.join("")}\x1b[0m\x1b[?2026l`, visible, selected, scroll, maxScroll, locate, positions, hasPreview, offset };
 }

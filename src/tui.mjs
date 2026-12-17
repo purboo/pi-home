@@ -2,12 +2,30 @@ import { connect, validPane } from "./ipc.mjs";
 import { clusters, render } from "./render.mjs";
 
 export function controller(send) {
-  const ui = { items: [], query: "", scroll: 0, expanded: false };
-  let frame, peek;
+  const ui = { items: [], search: null, history: [], scroll: 0, expanded: false };
+  let frame, peek, lookup, seq = 0, opening = false;
+  function search(query, open = false) {
+    clearTimeout(peek);
+    clearTimeout(lookup);
+    seq++;
+    ui.error = "";
+    ui.search = query?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").slice(0, 256) ?? null;
+    ui.history = [];
+    ui.offset = undefined;
+    ui.reveal = true;
+    ui.scroll = 0;
+    if (query === null) { opening = false; return; }
+    opening ||= open;
+    lookup = setTimeout(() => {
+      send({ type: "history", seq, query: ui.search, open: opening });
+      opening = false;
+    }, 60);
+  }
   function draw(cols, rows) {
     frame = render(ui, cols, rows);
     ui.selected = frame.selected.id;
     ui.scroll = frame.scroll;
+    ui.offset = frame.offset;
     ui.reveal = false;
     return frame;
   }
@@ -15,6 +33,11 @@ export function controller(send) {
     if (m.type === "error") {
       clearTimeout(peek);
       ui.error = m.error;
+    } else if (m.type === "history") {
+      if (m.seq !== seq || ui.search === null) return;
+      ui.history = m.items.map(item => ({ ...item, id: `history:${item.path}`, group: "history" }));
+      ui.error = m.error;
+      ui.reveal = true;
     } else if (m.type === "preview") {
       ui.preview = { id: m.id, lines: m.lines || [] };
     } else if (m.type === "snapshot") {
@@ -25,13 +48,15 @@ export function controller(send) {
       ui.replying = m.replying;
       ui.focused = m.focused;
       const focus = ui.items.find(t => t.id === m.select);
+      if (m.select && ui.search !== null) search(null);
       if (focus) {
         ui.selected = focus.id;
-        ui.query = "";
-        ui.search = false;
         ui.expanded = focus.group === "later";
         ui.reveal = true;
       }
+      if (m.search != null) search(m.search, true);
+      else if (ui.search !== null && m.liveVersion !== ui.liveVersion) search(ui.search);
+      ui.liveVersion = m.liveVersion;
     }
   }
   function requestPreview() {
@@ -42,11 +67,20 @@ export function controller(send) {
   function act(type, id = ui.selected) {
     clearTimeout(peek);
     ui.error = "";
-    if (type === "search") { ui.search = true; return; }
+    if (type === "search") return search(ui.search ?? "", true);
     if (type === "back") return send({ type });
     const prev = ui.selected;
     ui.selected = id;
+    if (id !== prev) ui.offset = undefined;
     ui.reveal = true;
+    const closed = ui.history.find(t => t.id === id);
+    if (closed) {
+      if (type === "enter" || type === "fork" || (type === "open" && prev === id && ui.mode === "fullscreen")) {
+        const { path, title, cwd } = closed;
+        send({ type: "revive", path, title, cwd, fork: type === "fork" });
+      }
+      return;
+    }
     if (id === "later") {
       if (type !== "step") {
         ui.expanded = !ui.expanded;
@@ -91,24 +125,29 @@ export function controller(send) {
       }
       return;
     }
-    if (ui.search) {
-      if (key === "\x1b" || key === "\x03") { ui.search = false; ui.query = ""; }
-      else if (key === "\r" || key === "\n") ui.search = false;
-      else if (key === "\x7f" || key === "\b") ui.query = clusters(ui.query).slice(0, -1).join("");
-      else if (key === "\x15") ui.query = "";
-      else if (key.paste != null) ui.query += key.paste.replace(/\p{Cc}+/gu, " ");
-      else if (!/\p{Cc}/u.test(key)) ui.query += key;
-      ui.query = ui.query.slice(0, 256);
-      ui.reveal = true;
-      return;
-    }
-    if (key.paste != null) return;
-    const step = ["j", "\x1b[B", "\x1bOB"].includes(key) ? 1 : ["k", "\x1b[A", "\x1bOA"].includes(key) ? -1 : 0;
+    const typing = ui.search !== null;
+    const step = ["\x1b[B", "\x1bOB"].includes(key) || (!typing && key === "j") ? 1 :
+      ["\x1b[A", "\x1bOA"].includes(key) || (!typing && key === "k") ? -1 : 0;
     if (step) {
       const index = frame.visible.findIndex(t => t.id === ui.selected);
       const next = frame.visible[index + step];
       if (next) act("step", next.id);
-    } else if (key === "/") act("search");
+      return;
+    }
+    if (typing) {
+      const closed = frame.selected.group === "history";
+      if (key === "\x1b" || key === "\x03") search(null);
+      else if (key === "\r" || key === "\n") act("enter");
+      else if (closed && key === "\x06") act("fork");
+      else if (closed && (key === "\x15" || key === "\x04")) ui.offset = (ui.offset ?? 0) + (key === "\x15" ? -3 : 3);
+      else if (key === "\x7f" || key === "\b") search(clusters(ui.search).slice(0, -1).join(""));
+      else if (key === "\x15") search("");
+      else if (key.paste != null) search(ui.search + key.paste);
+      else if (!/\p{Cc}/u.test(key)) search(ui.search + key);
+      return;
+    }
+    if (key.paste != null) return;
+    if (key === "/") act("search");
     else if (key === "l") act(frame.selected.group === "later" ? "restore" : "later");
     else if (key === "i") act("quick");
     else if (key === "\r" || key === "\n") act("enter");

@@ -1,6 +1,6 @@
 {
   "name": "pi-home",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "A quiet, live Home for interactive Pi sessions across tmux: Arc-style left sidebar on desktop, truecolor Live Peek on mobile.",
   "type": "module",
   "license": "MIT",

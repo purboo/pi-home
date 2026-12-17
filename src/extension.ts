@@ -1,4 +1,4 @@
-import { connect, send, validText } from "./ipc.mjs";
+import { connect, request, send, validText } from "./ipc.mjs";
 import { createState, oneLine } from "./state.mjs";
 
 const CHILD_DSA_VARS = ["DSA_EXEC", "DSA_CALL", "DSA_INBOX", "DSA_JOURNAL", "DSA_ORCHESTRATOR_LAUNCH"];
@@ -10,6 +10,19 @@ function isMainInteractive(ctx, env = process.env) {
 
 export default function piHome(pi) {
   let current, activity;
+  pi.registerCommand?.("recall", {
+    description: "Search live and closed Pi sessions",
+    async handler(args, ctx) {
+      if (!process.env.TMUX || !process.env.TMUX_PANE) {
+        return ctx.ui.notify("Open Pi inside tmux to use /recall, or run pi-home recall search in a shell.", "info");
+      }
+      try {
+        await request({ type: "search", pane: process.env.TMUX_PANE, query: String(args ?? "").trim() });
+      } catch (error) {
+        ctx.ui.notify(`Pi Home: ${error.message}`, "error");
+      }
+    },
+  });
   function clearWaiters(run) {
     if (!run?.waiters) return;
     for (const waiter of [...run.waiters]) waiter.done(false);
@@ -78,6 +91,7 @@ export default function piHome(pi) {
     function snapshot() {
       const percent = run.ctx.getContextUsage?.()?.percent;
       return { type: "probe", pane: run.pane, sessionId: run.sessionId, canReturn: true,
+        sessionFile: run.ctx.sessionManager?.getSessionFile?.() || "",
         name: oneLine(run.name || "").slice(0, 128), percent, ...run.status };
     }
     run.state = createState(status => {
