@@ -125,6 +125,18 @@ test("last live host tucks before parking, restores all panes, linked windows st
   assert.equal((await pi()).origin, "");
   assert.equal((await pi()).session, "desk");
   assert.deepEqual((await mux.panes()).filter(p => !p.sidebar).map(p => p.win), ["@0", "@0"]);
+  // A window parked in @later without @pi_home_origin still restores cleanly instead of trapping.
+  await mux.move(await pi(), await mux.panes(), false);
+  run("set-option", "-wu", "-t", "@0", "@pi_home_origin");
+  assert.equal((await pi()).origin, "");
+  await mux.move(await pi(), await mux.panes(), true, undefined, { session: "desk", key: "@pi_home_last_x" });
+  assert.equal((await pi()).session, "desk");
+  // When no regular session exists at all and origin is empty, restore falls back to "main".
+  await mux.move(await pi(), await mux.panes(), false);
+  run("set-option", "-wu", "-t", "@0", "@pi_home_origin");
+  await mux.move(await pi(), await mux.panes(), true);
+  assert.equal((await pi()).session, "main");
+  run("rename-session", "-t", "=main", "desk");
   run("new-session", "-d", "-s", "other", "sleep", "20");
   run("link-window", "-s", "@0", "-t", "=other:");
   await assert.rejects(async () => mux.move(await pi(), await mux.panes(), false), /linked/);

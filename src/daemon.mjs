@@ -258,7 +258,7 @@ export function hub(mux) {
         const next = [...panes.slice(index + 1), ...panes.slice(0, index)].find(row =>
           row.win !== p.win && !row.sidebar && !home(row.session) && row.session !== "@later" &&
           (probes.has(row.pane) || row.command === "pi"));
-        await mux.move(p, panes, restore, next);
+        await mux.move(p, panes, restore, next, client);
         await scan();
         if (restore && side) {
           await mux.slide((await mux.clients()).find(c => c.name === client.name), panes.find(row => row.pane === view),

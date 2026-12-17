@@ -275,9 +275,17 @@ export function tmux(server, onChange) {
     return { view: side.pane, select: target.pane };
   }
 
-  async function move(p, list, restore, next) {
+  const regular = name => Boolean(name) && !home(name) && name !== "@later";
+  async function move(p, list, restore, next, caller) {
     if (restore !== (p.session === "@later") || home(p.session)) throw new Error("Window changed; refresh Home");
-    const name = restore ? p.origin : "@later";
+    let name = restore ? p.origin : "@later";
+    if (restore && !regular(name)) {
+      const remembered = caller ? await last(caller) : "";
+      const fromCaller = regular(caller?.session) ? caller.session :
+        list.find(row => row.pane === remembered && regular(row.session))?.session;
+      name = fromCaller || (regular(next?.session) ? next.session : "") ||
+        list.find(row => regular(row.session))?.session || "main";
+    }
     if (!name || home(name) || name === p.session) throw new Error("Missing or invalid origin");
     if (list.some(row => row.win === p.win && row.sid !== p.sid)) throw new Error("Window linked to several sessions");
     const side = list.find(row => row.sidebar && row.win === p.win);
