@@ -540,3 +540,56 @@ test("quick reply arms probe, returns to sidebar on input or empty-editor Esc, d
   await settle();
   assert.deepEqual(tucks, ["%8", "%8", "%8"]);
 });
+
+test("multi-desktop clients pick the active/opening smaller client instead of the first listed large client", async () => {
+  const rows = [
+    { ...pane, pane: "%1", win: "@1", session: "work", command: "pi", active: false, last: true },
+    { ...pane, pane: "%2", win: "@2", session: "work", command: "pi", active: true },
+    { ...pane, pane: "%8", win: "@1", session: "work", sidebar: true, active: true },
+  ];
+  // Large monitor listed FIRST (older activity); small MacBook Pro listed SECOND (newer activity / opener).
+  const clients = [
+    { name: "big", session: "work", win: "@1", pane: "%8", width: 222, height: 47, winHeight: 46, activity: 100 },
+    { name: "small", session: "work", win: "@1", pane: "%8", width: 174, height: 41, winHeight: 40, activity: 100 },
+  ];
+  const slides = [], toggles = [];
+  const service = hub({
+    panes: () => rows,
+    clients: () => clients,
+    options() {},
+    toggle(c) { toggles.push(c.name); return { view: "%8", select: "%1" }; },
+    slide(c, side, target, focus) {
+      slides.push([c.name, c.width, c.winHeight, target.pane, focus]);
+      side.win = target.win;
+      for (const cl of clients) { cl.win = target.win; cl.pane = focus ? target.pane : side.pane; }
+    },
+  });
+  const view = new Peer(), cli = new Peer();
+  service.attach(view); service.attach(cli);
+  view.post({ type: "watch", pane: "%8" });
+  await settle();
+
+  // 1) Small opens Home (same-second activity tie -> sidebarClient tiebreaker picks "small").
+  cli.post({ type: "toggle", client: "small" });
+  await settle();
+  view.post({ type: "peek", id: "%2" });
+  await settle();
+  assert.deepEqual(slides.at(-1), ["small", 174, 40, "%2", false]);
+
+  // 2) Later, big becomes strictly more recently active -> peek switches to "big" (222x46).
+  clients[0].activity = 200;
+  view.post({ type: "peek", id: "%1" });
+  await settle();
+  assert.deepEqual(slides.at(-1), ["big", 222, 46, "%1", false]);
+
+  // 3) Small becomes active again + manual window switch follow() & /recall without client name pick "small".
+  clients[1].activity = 300;
+  for (const cl of clients) { cl.win = "@2"; cl.pane = "%2"; }
+  service.notify("%session-window-changed $0 @2");
+  await settle();
+  assert.deepEqual(slides.at(-1), ["small", 174, 40, "%2", true]);
+
+  cli.post({ type: "search", pane: "%2", query: "hi" });
+  await settle();
+  assert.equal(toggles.at(-1), "small");
+});

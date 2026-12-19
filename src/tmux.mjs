@@ -126,13 +126,13 @@ export function tmux(server, onChange) {
   }
   async function clients() {
     const statusRows = "#{?#{==:#{status},off},0,#{?#{==:#{status},on},1,#{status}}}";
-    const fields = ["client_name", "session_name", "window_id", "pane_id", "client_width", "client_height", "client_pid", "client_control_mode"];
+    const fields = ["client_name", "session_name", "window_id", "pane_id", "client_width", "client_height", "client_pid", "client_control_mode", "client_activity"];
     return lines(await run("list-clients", "-F", `${format(fields)}\t${statusRows}`)).map(
-      ([name, session, win, pane, width, height, pid, controlMode, status]) => {
+      ([name, session, win, pane, width, height, pid, controlMode, activity, status]) => {
         const id = hash(name + ":" + pid);
         const h = +height, s = +status || 0;
         return { name, session, win, pane, width: +width, height: h, winHeight: h ? Math.max(1, h - s) : 0,
-          id, key: `@pi_home_last_${id}`, controlMode };
+          activity: +activity || 0, id, key: `@pi_home_last_${id}`, controlMode };
       }).filter(c => c.controlMode !== "1");
   }
   async function options(tones, ready, previous) {
@@ -211,11 +211,14 @@ export function tmux(server, onChange) {
     const pane = await source(side), args = [];
     const winHeight = client.winHeight || (client.height ? Math.max(1, client.height - 1) : list?.find(p => p.win === client.win)?.winHeight || 0);
     const needsResize = Boolean(target.winWidth && winHeight && (target.winWidth !== client.width || target.winHeight !== winHeight));
+    const attached = needsResize ? await clients() : null;
+    const contested = Boolean(attached?.some(c => c.name !== client.name && c.session === target.session &&
+      (c.width !== client.width || c.winHeight !== winHeight)));
     // Keep join-pane + select-pane + switch-client in one atomic tmux command so the
     // sidebar never disappears for an intermediate full-width frame or receives SIGWINCH.
     if (side.win !== target.win) {
       if (list && side.windows === 1 && !host(list, side.win)) {
-        for (const c of (await clients()).filter(c => c.session === side.session && c.name !== client.name)) {
+        for (const c of (attached ?? await clients()).filter(c => c.session === side.session && c.name !== client.name)) {
           await jump(c, target.pane);
         }
       }
@@ -226,21 +229,17 @@ export function tmux(server, onChange) {
       args.push("join-pane", "-d", "-f", "-hb", "-l", String(width), "-s", pane, "-t", target.win, ";");
       if (!focus && target.pane) args.push("select-pane", "-t", target.pane, ";");
       args.push("select-pane", "-t", focus ? target.pane : pane);
-      if (client.win !== target.win || (needsResize && client.winHeight)) {
-        args.push(";", "switch-client", "-c", client.name, "-t", target.win);
-      }
-      if (needsResize) args.push(";", "set-option", "-wu", "-t", target.win, "window-size");
+      if (client.win !== target.win) args.push(";", "switch-client", "-c", client.name, "-t", target.win);
+      if (needsResize && !contested) args.push(";", "set-option", "-wu", "-t", target.win, "window-size");
       await run(...args);
       if (list && !host(list, side.win)) sessionMoved(side);
       return;
     }
     if (needsResize) {
       args.push("resize-window", "-t", target.win, "-x", String(client.width), "-y", String(winHeight), ";");
-      if (client.win !== target.win || client.winHeight) args.push("switch-client", "-c", client.name, "-t", target.win, ";");
-      args.push("set-option", "-wu", "-t", target.win, "window-size", ";");
-    } else if (client.win !== target.win) {
-      args.push("switch-client", "-c", client.name, "-t", target.win, ";");
+      if (!contested) args.push("set-option", "-wu", "-t", target.win, "window-size", ";");
     }
+    if (client.win !== target.win) args.push("switch-client", "-c", client.name, "-t", target.win, ";");
     if (!focus && !target.last && target.pane) args.push("select-pane", "-t", target.pane, ";");
     await run(...args, "select-pane", "-t", focus ? target.pane : pane);
   }

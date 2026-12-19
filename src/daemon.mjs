@@ -99,7 +99,17 @@ export function hub(mux, recall = recallService()) {
       if (version === liveVersion) send(socket, { type: "history", seq: job.seq, items, error });
     }
   }
-  let panes = [], previous, pendingFollow = null, oneshot = null;
+  let panes = [], previous, pendingFollow = null, oneshot = null, sidebarClient = null;
+  function pickClient(list, preferred = sidebarClient) {
+    if (list.length <= 1) return list[0];
+    let best = list[0];
+    for (let i = 1; i < list.length; i++) {
+      const c = list[i];
+      const ca = c.activity ?? 0, ba = best.activity ?? 0;
+      if (ca > ba || (ca === ba && preferred && c.name === preferred && best.name !== preferred)) best = c;
+    }
+    return best;
+  }
   let chain = Promise.resolve();
   function enqueue(fn) {
     const task = chain.then(fn);
@@ -135,12 +145,16 @@ export function hub(mux, recall = recallService()) {
       (prefer.client ? attached.some(c => c.name === prefer.client && c.width < 115 && c.win === side.win) : prefer.win === side.win);
     if (wideHere && !narrowArrived) return false;
     const wide = attached.filter(c => c.width >= 115 && !home(c.session) && c.win !== side.win);
+    const by = fn => {
+      const list = wide.filter(fn);
+      return list.length ? pickClient(list) : undefined;
+    };
     const client = !narrowHere ? (
-      (prefer.client && wide.find(c => c.name === prefer.client)) ||
-      (prefer.pane && wide.find(c => c.pane === prefer.pane)) ||
-      (prefer.win && wide.find(c => c.win === prefer.win)) ||
-      wide[0]
-    ) : wide[0];
+      (prefer.client && by(c => c.name === prefer.client)) ||
+      (prefer.pane && by(c => c.pane === prefer.pane)) ||
+      (prefer.win && by(c => c.win === prefer.win)) ||
+      pickClient(wide)
+    ) : pickClient(wide);
     if (client) {
       const target = panes.find(p => p.pane === client.pane && !p.sidebar) ?? host(panes, client.win);
       if (!target) return false;
@@ -215,8 +229,9 @@ export function hub(mux, recall = recallService()) {
     }
     if (m.type === "open" || m.type === "toggle" || m.type === "search") {
       const client = m.client ? clients.find(c => c.name === m.client) :
-        clients.length === 1 ? clients[0] : clients.find(c => c.pane === m.pane);
+        clients.length === 1 ? clients[0] : pickClient(clients.filter(c => c.pane === m.pane));
       if (!client) throw new Error("No matching tmux client");
+      if (client.width >= 115) sidebarClient = client.name;
       disarm();
       const { view, select } = await mux.toggle(client, panes, m.type !== "toggle", clients);
       if (view && m.type === "search") searches.set(view, String(m.query ?? "").slice(0, 256));
@@ -226,8 +241,9 @@ export function hub(mux, recall = recallService()) {
       return send(socket, { type: "ok" });
     }
     const side = panes.find(p => p.pane === view && p.sidebar && !home(p.session));
-    const client = clients.find(c => c.pane === view && (side ? (m.type === "back" || c.width >= 115) : home(c.session)));
+    const client = pickClient(clients.filter(c => c.pane === view && (side ? (m.type === "back" || c.width >= 115) : home(c.session))));
     if (!view || !client) throw new Error("Home is no longer active");
+    if (side && client.width >= 115) sidebarClient = client.name;
     if (m.type === "back") {
       disarm();
       if (side) await mux.tuck(side, panes);
