@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, resolve } from "node:path";
 import { test } from "node:test";
@@ -21,7 +21,7 @@ function isolated(t) {
     try { run("kill-server"); } finally { rmSync(home, { recursive: true, force: true }); }
   });
   const mux = tmux(run("display-message", "-p", "#{socket_path}"));
-  return { mux, run, home };
+  return { mux, run, home, env };
 }
 
 test("revive passes literal argv, validates paths and chooses regular caller, remembered, first or new main", async t => {
@@ -217,4 +217,43 @@ test("orphaned sidebar after host exit recovers cleanly on tuck, toggle, and nar
   await mux.tuck(await side(), await mux.panes());
   assert.equal((await side()).session, "@pi-home");
   assert.equal((await mux.panes()).filter(p => p.session === "desk").length, 0);
+});
+
+test("slide resizes to the active smaller client height and does not snap back to a larger idle client", async t => {
+  const { mux, run, env } = isolated(t);
+  const srv = `pi-home-test-${process.pid}`;
+  run("new-session", "-d", "-s", "@pi-home", "sleep", "20");
+  run("set-option", "-p", "-t", "%1", "@pi_home_sidebar", "1");
+  const attach = (cols, rows) => {
+    const child = spawn("python3", ["-c",
+      `import os, pty, fcntl, struct, termios, time
+pid, fd = pty.fork()
+if pid == 0: os.execvp("tmux", ["tmux", "-L", "${srv}", "attach", "-t", "desk"])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ${rows}, ${cols}, 0, 0))
+time.sleep(20)`], { env, stdio: "ignore" });
+    t.after(() => child.kill());
+    return child;
+  };
+  attach(174, 41);
+  await t.waitFor(async () => assert.equal((await mux.clients()).length, 1));
+  attach(222, 47);
+  await t.waitFor(async () => assert.equal((await mux.clients()).length, 2));
+  // Large client attached last -> @0 is 222x46 (6 rows taller than the 174x41 client).
+  await t.waitFor(async () => {
+    const row = (await mux.panes()).find(p => p.win === "@0");
+    assert.deepEqual([row.winWidth, row.winHeight], [222, 46]);
+  });
+  const small = (await mux.clients()).find(c => c.width === 174);
+  assert.equal(small.winHeight, 40);
+  // 1) Cross-window dock from the smaller client resizes @0 to 174x40 without snapping back to 222x46.
+  const list = await mux.panes();
+  await mux.slide(small, list.find(p => p.sidebar), list.find(p => p.win === "@0"), false, list);
+  let win0 = (await mux.panes()).find(p => p.win === "@0" && !p.sidebar);
+  assert.deepEqual([win0.winWidth, win0.winHeight], [174, 40]);
+  // 2) Same-window focus after large client stretches @0 again also snaps @0 back to 174x40.
+  run("resize-window", "-t", "@0", "-x", "222", "-y", "46");
+  const stretched = await mux.panes();
+  await mux.slide(small, stretched.find(p => p.sidebar), stretched.find(p => p.win === "@0" && !p.sidebar), false, stretched);
+  win0 = (await mux.panes()).find(p => p.win === "@0" && !p.sidebar);
+  assert.deepEqual([win0.winWidth, win0.winHeight], [174, 40]);
 });

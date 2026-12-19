@@ -125,11 +125,15 @@ export function tmux(server, onChange) {
           active: active === "1", last: last === "1", sidebar: sidebar === "1", command, tone, origin, cwd, winName }));
   }
   async function clients() {
+    const statusRows = "#{?#{==:#{status},off},0,#{?#{==:#{status},on},1,#{status}}}";
     const fields = ["client_name", "session_name", "window_id", "pane_id", "client_width", "client_height", "client_pid", "client_control_mode"];
-    return lines(await run("list-clients", "-F", format(fields))).map(([name, session, win, pane, width, height, pid, controlMode]) => {
-      const id = hash(name + ":" + pid);
-      return { name, session, win, pane, width: +width, height: +height, id, key: `@pi_home_last_${id}`, controlMode };
-    }).filter(c => c.controlMode !== "1");
+    return lines(await run("list-clients", "-F", `${format(fields)}\t${statusRows}`)).map(
+      ([name, session, win, pane, width, height, pid, controlMode, status]) => {
+        const id = hash(name + ":" + pid);
+        const h = +height, s = +status || 0;
+        return { name, session, win, pane, width: +width, height: h, winHeight: h ? Math.max(1, h - s) : 0,
+          id, key: `@pi_home_last_${id}`, controlMode };
+      }).filter(c => c.controlMode !== "1");
   }
   async function options(tones, ready, previous) {
     const args = [];
@@ -205,6 +209,8 @@ export function tmux(server, onChange) {
   }
   async function slide(client, side, target, focus = false, list) {
     const pane = await source(side), args = [];
+    const winHeight = client.winHeight || (client.height ? Math.max(1, client.height - 1) : list?.find(p => p.win === client.win)?.winHeight || 0);
+    const needsResize = Boolean(target.winWidth && winHeight && (target.winWidth !== client.width || target.winHeight !== winHeight));
     // Keep join-pane + select-pane + switch-client in one atomic tmux command so the
     // sidebar never disappears for an intermediate full-width frame or receives SIGWINCH.
     if (side.win !== target.win) {
@@ -213,21 +219,28 @@ export function tmux(server, onChange) {
           await jump(c, target.pane);
         }
       }
-      const winHeight = list?.find(p => p.win === client.win)?.winHeight || (client.height ? client.height - 1 : 0);
-      if (target.winWidth && winHeight && (target.winWidth !== client.width || target.winHeight !== winHeight)) {
-        args.push("resize-window", "-t", target.win, "-x", String(client.width), "-y", String(winHeight), ";",
-          "set-option", "-wu", "-t", target.win, "window-size", ";");
+      if (needsResize) {
+        args.push("resize-window", "-t", target.win, "-x", String(client.width), "-y", String(winHeight), ";");
       }
       const width = Math.min(54, Math.max(48, Math.floor(client.width * .30)), client.width - 66);
       args.push("join-pane", "-d", "-f", "-hb", "-l", String(width), "-s", pane, "-t", target.win, ";");
       if (!focus && target.pane) args.push("select-pane", "-t", target.pane, ";");
       args.push("select-pane", "-t", focus ? target.pane : pane);
-      if (client.win !== target.win) args.push(";", "switch-client", "-c", client.name, "-t", target.win);
+      if (client.win !== target.win || (needsResize && client.winHeight)) {
+        args.push(";", "switch-client", "-c", client.name, "-t", target.win);
+      }
+      if (needsResize) args.push(";", "set-option", "-wu", "-t", target.win, "window-size");
       await run(...args);
       if (list && !host(list, side.win)) sessionMoved(side);
       return;
     }
-    if (client.win !== target.win) args.push("switch-client", "-c", client.name, "-t", target.win, ";");
+    if (needsResize) {
+      args.push("resize-window", "-t", target.win, "-x", String(client.width), "-y", String(winHeight), ";");
+      if (client.win !== target.win || client.winHeight) args.push("switch-client", "-c", client.name, "-t", target.win, ";");
+      args.push("set-option", "-wu", "-t", target.win, "window-size", ";");
+    } else if (client.win !== target.win) {
+      args.push("switch-client", "-c", client.name, "-t", target.win, ";");
+    }
     if (!focus && !target.last && target.pane) args.push("select-pane", "-t", target.pane, ";");
     await run(...args, "select-pane", "-t", focus ? target.pane : pane);
   }

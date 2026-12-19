@@ -191,7 +191,7 @@ export function render(ui, cols, rows, now = Date.now()) {
     list.forEach(row);
     y += compact ? 1 : 2;
   }
-  const pinLater = !searching && compact && !expanded;
+  const pinLater = !searching && !expanded;
   const scrollBottom = listBottom - Number(pinLater);
   if (searching) {
     put(y++, 2, span, search ? `HISTORY · ${history.length}` : "RECENT", "soft", "base", true);

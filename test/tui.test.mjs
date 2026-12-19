@@ -202,8 +202,9 @@ test("expanding Later in a long list reveals the first restore action", () => {
   assert.doesNotMatch(plain(draw().ansi), /\[ Restore \]/);
 });
 
-test("scroll remaps hit targets and leaves the footer inert", () => {
+test("scroll remaps hit targets, pins collapsed Later on short screens, and leaves the footer inert", () => {
   const { keys, draw, sent } = start(Array.from({ length: 20 }, (_, i) => ({ ...turn, id: `%${i}` })));
+  assert.match(plain(draw().ansi), /Later \(0\)/);
   keys("\x1b[<65;8;12M");
   assert.equal(draw().scroll, 3);
   keys("\x1b[<0;10;10M\x1b[<0;10;36M");
