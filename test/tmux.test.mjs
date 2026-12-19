@@ -230,7 +230,7 @@ test("slide resizes to the active smaller client height and does not snap back t
 pid, fd = pty.fork()
 if pid == 0: os.execvp("tmux", ["tmux", "-L", "${srv}", "attach", "-t", "desk"])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ${rows}, ${cols}, 0, 0))
-time.sleep(20)`], { env, stdio: "ignore" });
+time.sleep(20)`], { env: { ...env, TERM: "xterm-256color" }, stdio: "ignore" });
     t.after(() => child.kill());
     return child;
   };
