@@ -15,9 +15,13 @@ export function trimPreview(raw) {
   const plain = line => line.replace(/\x1b\[[\d;:]*m/g, "").trimEnd();
   const lines = String(raw || "").split("\n").map(line => plain(line) ? line.trimEnd() : "");
   while (lines.length && !lines.at(-1)) lines.pop();
-  // Strip Pi's trailing empty input box so live output gets full height on mobile screens.
-  if (lines.length >= 2 && /^╰[─━].*╯$/u.test(plain(lines.at(-1)))) {
-    let top = lines.length - 2;
+  // Strip Pi's trailing empty input box (even with a 1-line status footer below) so live output gets full height.
+  let boxEnd = lines.length - 1;
+  if (boxEnd >= 2 && !/^╰[─━].*╯$/u.test(plain(lines[boxEnd])) && /^╰[─━].*╯$/u.test(plain(lines[boxEnd - 1]))) {
+    boxEnd--;
+  }
+  if (boxEnd >= 1 && /^╰[─━].*╯$/u.test(plain(lines[boxEnd]))) {
+    let top = boxEnd - 1;
     while (top > 0 && /^│\s*│$/u.test(plain(lines[top]))) top--;
     if (/^╭[─━].*╮$/u.test(plain(lines[top]))) {
       lines.splice(top);

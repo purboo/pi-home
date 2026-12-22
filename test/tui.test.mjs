@@ -285,3 +285,46 @@ test("mobile direct search: live capture, history second tap and preview tap, no
   keys("\r");
   assert.equal(sent.at(-1).type, "enter");
 });
+
+test("pinned collapsed Later never duplicates when scrolling to bottom on short sidebar", () => {
+  const items = [
+    ...Array.from({ length: 12 }, (_, i) => ({ ...turn, id: `%${i}`, name: `win-${i}`, at: `wais:${i}` })),
+    { ...turn, id: "%90", group: "later", name: "4pr", at: "@later:1" },
+    { ...turn, id: "%91", group: "later", name: "dsa", at: "@later:2" },
+  ];
+  const frame = render({ items, selected: "later", expanded: false, reveal: true, mode: "sidebar", focused: true, search: null, history: [], scroll: 99 }, 50, 14);
+  const text = plain(frame.ansi);
+  assert.equal((text.match(/Later \(2\)/g) || []).length, 1);
+  assert.equal(frame.locate(4, 12)?.id, "later");
+});
+
+test("mobile preview reflows desktop-wide rules, right-aligned lines, table padding, and word boundaries", () => {
+  const previewLines = [
+    "┌" + "─".repeat(160) + "┐",
+    "│  colA                │  colB                │",
+    " ".repeat(140) + "\x1b[38;2;147;153;178m+4 more · 7 working\x1b[0m",
+    "mole-hunt · 5 done · 7 in progress · 1 planned",
+  ];
+  const frame = render({
+    items: [turn], selected: turn.id, expanded: false, mode: "fullscreen", focused: true,
+    search: null, history: [], scroll: 0, preview: { id: turn.id, lines: previewLines },
+  }, 49, 28);
+  const rows = Array.from({ length: 28 }, () => "");
+  const stripped = frame.ansi.replace(/\x1b\[\?2026[hl]|\x1b\[2K|\x1b\[[\d;]*m/g, "");
+  for (const m of stripped.matchAll(/\x1b\[(\d+);(\d+)H([^\x1b]*)/g)) {
+    const r = +m[1] - 1, c = +m[2] - 1;
+    rows[r] = rows[r].padEnd(c, " ").slice(0, c) + m[3] + rows[r].slice(c + m[3].length);
+  }
+  const body = rows.slice(12, 27).filter(r => r.startsWith("│"));
+  const used = body.filter(r => !/^│\s+│$/.test(r));
+  // Desktop 160-col divider collapses into 1 rule row, never wraps into 4+ rows.
+  assert.equal(used.filter(r => /^│ ─+ │$/.test(r)).length, 1);
+  // Desktop 140-space right-aligned text produces zero blank rows above it and stays right-aligned on 1 row.
+  const moreIdx = body.findIndex(r => r.includes("+4 more · 7 working"));
+  assert.ok(moreIdx > 0);
+  assert.ok(!/^│\s+│$/.test(body[moreIdx - 1]));
+  assert.ok(/^│\s{10,}\+4 more · 7 working │$/.test(body[moreIdx]));
+  // Word-aware wrap never splits "planned" into "planne" + "d".
+  assert.ok(used.some(r => r.includes("planned")));
+  assert.ok(!used.some(r => r.includes("planne ")));
+});

@@ -31,12 +31,38 @@ const ansi16 = ["45475a", "red", "a6e3a1", "warm", "blue", "f5c2e7", "94e2d5", "
   "585b70", "red", "a6e3a1", "warm", "blue", "f5c2e7", "94e2d5", "sub"];
 const escapes = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f]).*?(?:\x07|\x1b\\|\x9c|$)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\p{Cc}\p{Bidi_Control}]/gsu;
 
+// Fit desktop-wide captured lines into narrow preview boxes without losing style or content.
+function fitPreview(raw, size) {
+  const plain = String(raw).replace(escapes, "");
+  if (width(plain) <= size) return raw;
+  const trimmed = plain.trim();
+  // Pure horizontal rules / table dividers from wide desktop panes -> 1 clean rule row.
+  if (trimmed && /^[╭╮╰╯┌┐└┘├┤┬┴┼─━═┄┈\-=_]+$/u.test(trimmed)) {
+    const ch = /[━═]/.test(trimmed) ? trimmed.match(/[━═]/)[0] : "─";
+    return raw.replace(trimmed, ch.repeat(Math.max(1, size))).replace(/^\s+/, "");
+  }
+  let out = String(raw);
+  // 1) Collapse long leading desktop right-alignment spaces (even across SGR resets).
+  const leadingSpaces = plain.match(/^ +/)?.[0].length ?? 0;
+  if (leadingSpaces >= 8) out = out.replace(/^((?:\x1b\[[\d;]*m)*)(?: +(?:\x1b\[[\d;]*m)*)+/, m => (m.match(/\x1b\[[\d;]*m/g) || []).join(""));
+  // 2) Collapse long box-rule runs (e.g. "╭─ title ────────── meta ─╮") and table/column padding.
+  out = out.replace(/([─━═┄┈])\1{3,}/gu, "$1$1");
+  out = out.replace(/ {3,}/g, "  ").replace(/│ {2,}/g, "│ ").replace(/ {2,}│/g, " │");
+  // If an originally right-aligned line now fits on one row, right-align it inside the preview box.
+  if (leadingSpaces >= 8) {
+    const w = width(out.replace(escapes, ""));
+    if (w < size) out = " ".repeat(size - w) + out;
+  }
+  return out;
+}
+
 // Regenerate foreground styles only, never replay terminal escapes from a pane.
-function wrapAnsi(raw, size, state) {
+function wrapAnsi(raw, size, state, reflow = false) {
   const styles = [], out = [];
   let { fg, weight } = state;
   let removed = 0;
-  const text = String(raw).replace(escapes, (seq, at) => {
+  const source = reflow ? fitPreview(raw, size) : raw;
+  const text = String(source).replace(escapes, (seq, at) => {
     const pos = at - removed;
     removed += seq.length;
     if (!/^\x1b\[[\d;]*m$/.test(seq)) return "";
@@ -61,18 +87,37 @@ function wrapAnsi(raw, size, state) {
   });
   const tone = /^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/u.test(text) ? "blue" : /[❌✗]|error|fail/i.test(text) ? "red" : "text";
   const fallback = `38;2;${rgb(tone)}`, bg = `48;2;${rgb("mantle")}`;
+  const segs = Array.from(segmenter.segment(text), ({ segment, index }) => ({ s: segment, i: index, w: cells(segment) }));
   let code = "", used = 0, next = 0, style = state, last;
-  for (const { segment, index } of segmenter.segment(text)) {
-    const w = cells(segment);
-    if (w > size) continue;
-    if (used + w > size) { out.push(code + " ".repeat(size - used)); code = ""; used = 0; }
-    while (styles[next]?.pos <= index) style = styles[next++];
+  function flush() { out.push(code + " ".repeat(Math.max(0, size - used))); code = ""; used = 0; last = undefined; }
+  function emit(seg) {
+    while (styles[next]?.pos <= seg.i) style = styles[next++];
     if (!code || last !== style) code += `\x1b[0;${style.weight}${style.fg || fallback};${bg}m`;
     last = style;
-    code += segment;
-    used += w;
+    code += seg.s;
+    used += seg.w;
   }
-  out.push(code + " ".repeat(size - used));
+  const wordChar = c => /[A-Za-z0-9_./:-]/.test(c);
+  for (let k = 0; k < segs.length; ) {
+    const seg = segs[k];
+    if (seg.w > size) { k++; continue; }
+    if (reflow && used > 0 && wordChar(seg.s)) {
+      let end = k, wordW = 0;
+      while (end < segs.length && wordChar(segs[end].s)) wordW += segs[end++].w;
+      if (used + wordW > size && wordW <= size) {
+        flush();
+        while (k < end) emit(segs[k++]);
+        continue;
+      }
+    }
+    if (used + seg.w > size) {
+      flush();
+      if (reflow && seg.s === " ") { k++; continue; }
+    }
+    emit(seg);
+    k++;
+  }
+  out.push(code + " ".repeat(Math.max(0, size - used)));
   // capture-pane -e doesn't repeat an unchanged foreground on the next line.
   Object.assign(state, { fg, weight });
   return out;
@@ -212,15 +257,26 @@ export function render(ui, cols, rows, now = Date.now()) {
     }
   } else {
     if (!filtered.length) put(y++, 2, span, "No Pi windows.", "sub");
-    y = Math.max(y - Number(compact), listBottom - 1 - (expanded ? later.length * (compact ? 1 : 2) : 0));
-    positions.set("later", { y, h: 1 });
-    hit(y, 0, cols, 1, "expand", "later");
     const laterSel = selected.id === "later" && !(ui.mode === "sidebar" && ui.focused === false);
     const laterBg = laterSel ? "selected" : "base";
-    put(y, 0, cols, laterSel ? "▎" : "", "blue", laterBg, true);
-    put(y++, 2, span, `Later (${later.length})  ${expanded || compact ? "" : later.map(t => t.name).join(" · ")}`,
-      laterSel ? "bright" : "sub", laterBg, true);
-    if (expanded) later.forEach(row);
+    const laterText = `Later (${later.length})  ${expanded || compact ? "" : later.map(t => t.name).join(" · ")}`;
+    if (pinLater) {
+      // Pin collapsed Later in the fixed layer so it can never duplicate into scrolled rows.
+      positions.set("later", { y: scrollBottom, h: 1, pinned: true });
+      const label = clip(laterText, span);
+      fixed.set(scrollBottom, [
+        { x: 0, code: paint((laterSel ? "▎" : "") + " ".repeat(Math.max(0, cols - (laterSel ? 1 : 0))), "blue", laterBg, true) },
+        { x: 2, code: paint(label + " ".repeat(Math.max(0, span - width(label))), laterSel ? "bright" : "sub", laterBg, true) },
+      ]);
+      fixedHits.push({ x: 0, y: scrollBottom, w: cols, h: 1, type: "expand", id: "later" });
+    } else {
+      y = Math.max(y - Number(compact), listBottom - 1 - (expanded ? later.length * (compact ? 1 : 2) : 0));
+      positions.set("later", { y, h: 1 });
+      hit(y, 0, cols, 1, "expand", "later");
+      put(y, 0, cols, laterSel ? "▎" : "", "blue", laterBg, true);
+      put(y++, 2, span, laterText, laterSel ? "bright" : "sub", laterBg, true);
+      if (expanded) later.forEach(row);
+    }
   }
   if (hasPreview) {
     if (mobile) fixedHits.push({ x: 0, y: listBottom, w: cols, h: previewH, type: closed ? "enter" : "focus", id: selected.id });
@@ -246,7 +302,7 @@ export function render(ui, cols, rows, now = Date.now()) {
         line = line.replace(escapes, "");
         if (pattern) line = line.replace(pattern, m => `\x1b[1;38;2;${rgb("warm")}m${m}\x1b[0m`);
       }
-      return wrapAnsi(line, bodyWidth, state);
+      return wrapAnsi(line, bodyWidth, state, true);
     });
     const max = Math.max(0, wrapped.length - bodyRows);
     if (closed) offset = Math.max(0, Math.min(max, ui.offset ?? (search ? 0 : max)));
@@ -267,19 +323,22 @@ export function render(ui, cols, rows, now = Date.now()) {
     : "tap open · l later";
   const footer = searching ? (closed ? historyHint : "↑↓ · ↵ enter · Esc") : hint;
   put(-1, 2, span, ui.error || footer, ui.error ? "red" : replying ? "warm" : "muted");
-  const maxScroll = Math.max(0, y - listBottom);
+  const contentEnd = pinLater && filtered.length ? Math.max(0, y - (compact ? 1 : 2)) : y;
+  const maxScroll = Math.max(0, contentEnd - scrollBottom);
   let scroll = Math.max(0, Math.min(ui.scroll, maxScroll));
   const spot = positions.get(selected.id);
-  if (ui.reveal && spot) scroll = Math.max(0, Math.min(spot.y - 1, Math.max(scroll, spot.y + spot.h - scrollBottom)));
-  const listRow = i => pinLater && i === scrollBottom ? positions.get("later").y : i === 0 ? 0 : i + scroll;
+  if (ui.reveal && spot && !spot.pinned) {
+    scroll = Math.max(0, Math.min(maxScroll, Math.min(spot.y - 1, Math.max(scroll, spot.y + spot.h - scrollBottom))));
+  }
+  const listRow = i => i === 0 ? 0 : i + scroll;
   const output = Array.from({ length: rows }, (_, i) => {
     const entries = fixed.get(i) ?? (i === bottom ? lines[-1] : lines[listRow(i)]);
-    const bg = fixed.has(i) ? "mantle" : "base";
+    const bg = fixed.has(i) && !(pinLater && i === scrollBottom) ? "mantle" : "base";
     return `\x1b[${i + 1};1H\x1b[48;2;${rgb(bg)}m\x1b[2K` +
       (entries || []).map(e => `\x1b[${i + 1};${e.x + 1}H${e.code}`).join("");
   });
   function locate(x, y) {
-    if (y >= listBottom) return fixedHits.findLast(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h);
+    if (y >= scrollBottom) return fixedHits.findLast(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h);
     y = listRow(y);
     return hits.findLast(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h);
   }
