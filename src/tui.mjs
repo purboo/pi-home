@@ -236,6 +236,6 @@ export function tui() {
   stdin.setRawMode(true);
   stdout.write("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h");
   draw();
-  stdout.on("resize", () => { last = ""; draw(); });
+  stdout.on("resize", () => { last = ""; draw(); app.requestPreview(); });
   stdin.setEncoding("utf8").on("data", decoder(key => { app.input(key); draw(); }));
 }

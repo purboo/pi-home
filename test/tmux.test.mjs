@@ -250,10 +250,20 @@ time.sleep(20)`], { env: { ...env, TERM: "xterm-256color" }, stdio: "ignore" });
   await mux.slide(small, list.find(p => p.sidebar), list.find(p => p.win === "@0"), false, list);
   let win0 = (await mux.panes()).find(p => p.win === "@0" && !p.sidebar);
   assert.deepEqual([win0.winWidth, win0.winHeight], [174, 40]);
-  // 2) Same-window focus after large client stretches @0 again also snaps @0 back to 174x40.
+  // 2) Same-window focus after large client stretches @0 again also snaps @0 back to 174x40 and keeps window-size=latest.
   run("resize-window", "-t", "@0", "-x", "222", "-y", "46");
   const stretched = await mux.panes();
   await mux.slide(small, stretched.find(p => p.sidebar), stretched.find(p => p.win === "@0" && !p.sidebar), false, stretched);
   win0 = (await mux.panes()).find(p => p.win === "@0" && !p.sidebar);
   assert.deepEqual([win0.winWidth, win0.winHeight], [174, 40]);
+  assert.equal(run("display-message", "-p", "-t", "@0", "#{window-size}"), "latest");
+  // 3) Mobile jump clears any manual window-size lock and immediately fits the mobile client.
+  run("resize-window", "-t", "@0", "-x", "222", "-y", "46");
+  attach(49, 30);
+  await t.waitFor(async () => assert.ok((await mux.clients()).some(c => c.width === 49)));
+  const phone = (await mux.clients()).find(c => c.width === 49);
+  await mux.jump(phone, win0.pane);
+  win0 = (await mux.panes()).find(p => p.win === "@0" && !p.sidebar);
+  assert.deepEqual([win0.winWidth, win0.winHeight], [49, 29]);
+  assert.equal(run("display-message", "-p", "-t", "@0", "#{window-size}"), "latest");
 });

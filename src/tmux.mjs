@@ -148,7 +148,9 @@ export function tmux(server, onChange) {
     await run("set-option", style ? "-w" : "-wu", "-t", win, "pane-active-border-style", ...(style ? [style] : []));
   }
   const last = async client => run("show-options", "-gqv", client.key);
-  const jump = async (client, target) => run("switch-client", "-c", client.name, "-t", target);
+  const jump = async (client, target) => client?.winHeight && !String(target).startsWith("$")
+    ? run("set-option", "-wu", "-t", target, "window-size", ";", "switch-client", "-c", client.name, "-t", target)
+    : run("switch-client", "-c", client.name, "-t", target);
   const capture = async pane => run("capture-pane", "-p", "-e", "-J", "-t", pane, "-S", "-60");
   async function back(client, list) {
     const target = await last(client);
@@ -211,14 +213,12 @@ export function tmux(server, onChange) {
     const pane = await source(side), args = [];
     const winHeight = client.winHeight || (client.height ? Math.max(1, client.height - 1) : list?.find(p => p.win === client.win)?.winHeight || 0);
     const needsResize = Boolean(target.winWidth && winHeight && (target.winWidth !== client.width || target.winHeight !== winHeight));
-    const attached = needsResize ? await clients() : null;
-    const contested = Boolean(attached?.some(c => c.name !== client.name && c.session === target.session &&
-      (c.width !== client.width || c.winHeight !== winHeight)));
-    // Keep join-pane + select-pane + switch-client in one atomic tmux command so the
-    // sidebar never disappears for an intermediate full-width frame or receives SIGWINCH.
+    // Keep window-size at `latest` (never `manual`) by clearing any manual override before
+    // switch-client, which immediately resizes target.win to client's dimensions without blocking
+    // other devices (e.g. mobile clients) from auto-resizing when they take over later.
     if (side.win !== target.win) {
       if (list && side.windows === 1 && !host(list, side.win)) {
-        for (const c of (attached ?? await clients()).filter(c => c.session === side.session && c.name !== client.name)) {
+        for (const c of (await clients()).filter(c => c.session === side.session && c.name !== client.name)) {
           await jump(c, target.pane);
         }
       }
@@ -229,17 +229,18 @@ export function tmux(server, onChange) {
       args.push("join-pane", "-d", "-f", "-hb", "-l", String(width), "-s", pane, "-t", target.win, ";");
       if (!focus && target.pane) args.push("select-pane", "-t", target.pane, ";");
       args.push("select-pane", "-t", focus ? target.pane : pane);
-      if (client.win !== target.win) args.push(";", "switch-client", "-c", client.name, "-t", target.win);
-      if (needsResize && !contested) args.push(";", "set-option", "-wu", "-t", target.win, "window-size");
+      if ((needsResize && client.winHeight) || client.win !== target.win) {
+        args.push(";", "set-option", "-wu", "-t", target.win, "window-size", ";",
+          "switch-client", "-c", client.name, "-t", target.win);
+      }
       await run(...args);
       if (list && !host(list, side.win)) sessionMoved(side);
       return;
     }
-    if (needsResize) {
-      args.push("resize-window", "-t", target.win, "-x", String(client.width), "-y", String(winHeight), ";");
-      if (!contested) args.push("set-option", "-wu", "-t", target.win, "window-size", ";");
+    if ((needsResize && client.winHeight) || client.win !== target.win) {
+      args.push("set-option", "-wu", "-t", target.win, "window-size", ";",
+        "switch-client", "-c", client.name, "-t", target.win, ";");
     }
-    if (client.win !== target.win) args.push("switch-client", "-c", client.name, "-t", target.win, ";");
     if (!focus && !target.last && target.pane) args.push("select-pane", "-t", target.pane, ";");
     await run(...args, "select-pane", "-t", focus ? target.pane : pane);
   }
