@@ -313,9 +313,16 @@ export function hub(mux, recall = recallService()) {
         disarm();
         const restore = m.type === "restore";
         const index = panes.indexOf(p);
-        const next = [...panes.slice(index + 1), ...panes.slice(0, index)].find(row =>
-          row.win !== p.win && !row.sidebar && !home(row.session) && !shelved(row.session) &&
-          (probes.has(row.pane) || row.command === "pi"));
+        const after = panes.slice(index + 1), before = panes.slice(0, index);
+        const isPi = row => row.win !== p.win && !row.sidebar && !home(row.session) &&
+          (probes.has(row.pane) || row.command === "pi");
+        // When triaging inside Later/Parked (e.g. pressing p in Later), stay on the adjacent item
+        // in that same shelf (preferring next, then previous) so the section stays open.
+        const sameShelf = !restore && shelved(p.session)
+          ? [...after, ...before.slice().reverse()].find(row => isPi(row) && row.session === p.session)
+          : undefined;
+        const next = sameShelf ?? [...after, ...before].find(row => isPi(row) && !shelved(row.session));
+        const onMovedWin = side?.win === p.win;
         await mux.move(p, panes, m.type, next, client);
         await scan();
         if (restore && side) {
@@ -323,7 +330,7 @@ export function hub(mux, recall = recallService()) {
             panes.find(row => row.pane === p.pane), false, panes);
           await scan();
         }
-        await publish(view, restore ? p.pane : side?.win === p.win ? next?.pane : undefined);
+        await publish(view, restore ? p.pane : (sameShelf || onMovedWin) ? next?.pane : undefined);
         break;
       }
       case "reply": {

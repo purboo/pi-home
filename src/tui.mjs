@@ -51,8 +51,9 @@ export function controller(send) {
       if (m.select && ui.search !== null) search(null);
       if (focus) {
         ui.selected = focus.id;
-        ui.expanded = focus.group === "later";
-        ui.expandedParked = focus.group === "parked";
+        if (focus.group === "later") ui.expanded = true;
+        else if (focus.group === "parked") ui.expandedParked = true;
+        else { ui.expanded = false; ui.expandedParked = false; }
         ui.reveal = true;
       }
       if (m.search != null) search(m.search, true);

@@ -615,4 +615,48 @@ test("parked sessions are muted from ready count and support park/later/restore 
     ["%2", "later", false],
     ["%3", "parked", false],
   ]);
+
+  // Parking from Later stays on the adjacent Later item instead of jumping back to main and collapsing Later.
+  const live = [
+    { ...pane, pane: "%1", win: "@1", session: "work", command: "pi" },
+    { ...pane, pane: "%2", win: "@2", session: "@later", command: "pi" },
+    { ...pane, pane: "%3", win: "@3", session: "@later", command: "pi" },
+    { ...pane, pane: "%4", win: "@4", session: "@later", command: "pi" },
+    { ...pane, pane: "%8", win: "@4", session: "@later", sidebar: true, active: true },
+  ];
+  const clients = [{ name: "desk", session: "@later", win: "@4", pane: "%8", width: 174, height: 41, winHeight: 40, activity: 100 }];
+  const moved = [];
+  const service = hub({
+    panes: () => live,
+    clients: () => clients,
+    options() {},
+    move(target, _list, kind, next) {
+      moved.push([target.pane, kind, next?.pane]);
+      target.session = kind === "parked" ? "@parked" : "@later";
+      if (next) {
+        live[4].win = next.win; live[4].session = next.session;
+        clients[0].win = next.win; clients[0].session = next.session;
+      }
+    },
+  });
+  const view = new Peer();
+  service.attach(view);
+  view.post({ type: "watch", pane: "%8" });
+  await settle();
+  // Park last Later item (%4) -> lands on previous Later item (%3), keeping Later open.
+  view.post({ type: "parked", id: "%4" });
+  await settle();
+  assert.deepEqual(moved.at(-1), ["%4", "parked", "%3"]);
+  assert.equal(view.last.select, "%3");
+  // Park first Later item (%2) -> lands on next Later item (%3).
+  live[4].win = "@2"; clients[0].win = "@2";
+  view.post({ type: "parked", id: "%2" });
+  await settle();
+  assert.deepEqual(moved.at(-1), ["%2", "parked", "%3"]);
+  assert.equal(view.last.select, "%3");
+  // Park final remaining Later item (%3) -> falls back to regular session (%1).
+  view.post({ type: "parked", id: "%3" });
+  await settle();
+  assert.deepEqual(moved.at(-1), ["%3", "parked", "%1"]);
+  assert.equal(view.last.select, "%1");
 });
