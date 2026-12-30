@@ -241,8 +241,7 @@ export function render(ui, cols, rows, now = Date.now()) {
     y += compact ? 1 : 2;
   }
   const pinShelf = !searching && !expanded && !expandedParked;
-  const shelfGap = showParked ? (listBottom >= 10 ? 2 : 1) : 0;
-  const pinnedRows = pinShelf ? 1 + (showParked ? shelfGap + 1 : 0) : 0;
+  const pinnedRows = pinShelf ? 1 + Number(showParked) : 0;
   const scrollBottom = listBottom - pinnedRows;
   if (searching) {
     put(y++, 2, span, search ? `HISTORY · ${history.length}` : "RECENT", "soft", "base", true);
@@ -270,8 +269,7 @@ export function render(ui, cols, rows, now = Date.now()) {
     if (pinShelf) {
       // Pin collapsed shelf rows in the fixed layer so they can never duplicate into scrolled rows.
       shelves.forEach((s, idx) => {
-        const rowY = scrollBottom + (idx ? 1 + shelfGap : 0);
-        if (idx) for (let g = 0; g < shelfGap; g++) fixed.set(scrollBottom + 1 + g, []);
+        const rowY = scrollBottom + idx;
         const sel = selected.id === s.id && !(ui.mode === "sidebar" && ui.focused === false);
         const bg = sel ? "selected" : "base";
         const text = `${s.title} (${s.list.length})  ${compact ? "" : s.list.map(t => t.name).join(" · ")}`;
@@ -284,10 +282,11 @@ export function render(ui, cols, rows, now = Date.now()) {
         fixedHits.push({ x: 0, y: rowY, w: cols, h: 1, type: "expand", id: s.id });
       });
     } else {
-      const shelfRows = shelves.reduce((sum, s) => sum + 1 + (s.open ? s.list.length * (compact ? 1 : 2) : 0), 0) + shelfGap;
+      const gap = showParked ? 2 : 0;
+      const shelfRows = shelves.reduce((sum, s) => sum + 1 + (s.open ? s.list.length * (compact ? 1 : 2) : 0), 0) + gap;
       y = Math.max(y - Number(compact), listBottom - shelfRows);
       shelves.forEach((s, idx) => {
-        if (idx) y += shelfGap;
+        if (idx) y += gap;
         const sel = selected.id === s.id && !(ui.mode === "sidebar" && ui.focused === false);
         const bg = sel ? "selected" : "base";
         const text = `${s.title} (${s.list.length})  ${s.open || compact ? "" : s.list.map(t => t.name).join(" · ")}`;

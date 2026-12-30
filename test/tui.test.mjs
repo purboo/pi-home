@@ -341,8 +341,11 @@ test("Parked section hides when empty, pins below Later when non-empty, and maps
   const text = plain(first.ansi);
   assert.equal((text.match(/Later \(1\)/g) || []).length, 1);
   assert.equal((text.match(/Parked \(1\)/g) || []).length, 1);
-  assert.equal(first.positions.get("parked").y - first.positions.get("later").y, 3);
-  assert.equal(first.locate(4, first.positions.get("later").y + 1), undefined);
+  // Collapsed shelves sit directly adjacent; expanded shelves leave 2 blank lines between Later and Parked.
+  assert.equal(first.positions.get("parked").y - first.positions.get("later").y, 1);
+  const open = render({ items: [turn, later, parked], selected: "later", expanded: true, expandedParked: false, mode: "sidebar", focused: true, search: null, history: [], scroll: 0 }, 50, 30);
+  const laterEnd = open.positions.get(later.id).y + open.positions.get(later.id).h;
+  assert.equal(open.positions.get("parked").y - laterEnd, 2);
 
   // 3) 'p' on active sends parked; expand Later -> 'p' sends parked; expand Parked -> 'l' sends later, 'p' sends restore.
   keys("p");
