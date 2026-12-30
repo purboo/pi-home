@@ -593,3 +593,26 @@ test("multi-desktop clients pick the active/opening smaller client instead of th
   await settle();
   assert.equal(toggles.at(-1), "small");
 });
+
+test("parked sessions are muted from ready count and support park/later/restore moves", async () => {
+  const probes = new Map([
+    ["%1", { state: { kind: "stopped", seen: false, sessionId: "s1" } }],
+    ["%2", { state: { kind: "stopped", seen: false, sessionId: "s2" } }],
+    ["%3", { state: { kind: "error", seen: false, sessionId: "s3" } }],
+  ]);
+  const rows = [
+    { ...pane, pane: "%1", win: "@1", session: "work", command: "pi" },
+    { ...pane, pane: "%2", win: "@2", session: "@later", command: "pi" },
+    { ...pane, pane: "%3", win: "@3", session: "@parked", command: "pi" },
+  ];
+  const { items, tones, ready } = aggregate(rows, probes);
+  assert.equal(ready, "1 ready");
+  assert.equal(tones.get("@1"), "turn");
+  assert.equal(tones.get("@2"), "");
+  assert.equal(tones.get("@3"), "");
+  assert.deepEqual(items.map(i => [i.id, i.group, i.ready]), [
+    ["%1", "turn", true],
+    ["%2", "later", false],
+    ["%3", "parked", false],
+  ]);
+});

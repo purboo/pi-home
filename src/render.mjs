@@ -155,10 +155,14 @@ export function render(ui, cols, rows, now = Date.now()) {
   const history = searching ? ui.history ?? [] : [];
   const pattern = search && new RegExp(search.split(/\s+/).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "giu");
   const group = name => filtered.filter(t => t.group === name);
-  const turns = group("turn"), work = group("work"), quiet = group("quiet"), later = group("later");
-  const expanded = ui.expanded;
-  const live = [...turns, ...work, ...quiet, ...later];
-  const visible = searching ? [...live, ...history] : [...turns, ...work, ...quiet, { id: "later" }, ...(expanded ? later : [])];
+  const turns = group("turn"), work = group("work"), quiet = group("quiet"), later = group("later"), parked = group("parked");
+  const expanded = ui.expanded, showParked = parked.length > 0, expandedParked = showParked && Boolean(ui.expandedParked);
+  const live = [...turns, ...work, ...quiet, ...later, ...parked];
+  const visible = searching ? [...live, ...history] : [
+    ...turns, ...work, ...quiet,
+    { id: "later" }, ...(expanded ? later : []),
+    ...(showParked ? [{ id: "parked" }, ...(expandedParked ? parked : [])] : []),
+  ];
   const selected = visible.find(t => t.id === ui.selected) ?? visible.find(t => t.group) ?? visible[0] ?? { id: "" };
   const closed = selected.group === "history", mobile = ui.mode === "fullscreen";
   const hasPreview = (mobile && rows >= 18 && Boolean(selected.group)) || (closed && rows >= 13);
@@ -183,7 +187,7 @@ export function render(ui, cols, rows, now = Date.now()) {
   hit(0, cols - 2 - box, box, 1, "search");
   let y = compact ? 1 : 2;
   function row(t) {
-    const turn = t.group === "turn", parked = t.group === "later";
+    const turn = t.group === "turn", isShelved = t.group === "later" || t.group === "parked";
     const active = ui.mode === "sidebar" && ui.focused === false;
     const isSel = selected === t && !active;
     const isHost = t.id === ui.activePane;
@@ -195,7 +199,7 @@ export function render(ui, cols, rows, now = Date.now()) {
       const percent = t.percent == null ? "" : `  ${t.percent}%`;
       const right = Math.min(Math.floor(span / 2), width(t.at) + percent.length);
       put(y, 0, cols, isSel ? "▎ ●" : "  ●", tone(t), bg, isSel);
-      put(y, 4, span - right - 3, t.name, isSel ? "bright" : "text", bg, true);
+      put(y, 4, span - right - 3, t.name, isSel ? "bright" : t.group === "parked" ? "sub" : "text", bg, true);
       put(y, cols - 2 - right, right - percent.length, t.at, isSel ? "text" : "soft", bg);
       put(y++, cols - 2 - percent.length, percent.length, percent, isSel ? "text" : "sub", bg);
       return;
@@ -210,15 +214,15 @@ export function render(ui, cols, rows, now = Date.now()) {
       const rail = isSel || isHost ? "▎" : "";
       put(y + i, 0, cols, rail, isSel ? color : isReplying ? "warm" : active ? "muted" : color, bg, isSel || isReplying);
     }
-    const button = isReplying ? "typing…" : parked ? "[ Restore ]" : isSel ? "[ Later ]" : "";
+    const button = isReplying ? "typing…" : isShelved ? "[ Restore ]" : isSel ? "[ Later ]" : "";
     const left = span - (button ? button.length + 1 : 0);
     const name = Math.min(width(t.name) + 1, Math.floor(left * .62));
-    put(y, 2, name, t.name, isSel || isReplying ? "bright" : "text", bg, true);
+    put(y, 2, name, t.name, isSel || isReplying ? "bright" : t.group === "parked" ? "sub" : "text", bg, true);
     put(y, 2 + name, left - name, t.at, isSel || isReplying ? "text" : "soft", bg);
     if (button) {
       const x = cols - 2 - button.length;
       put(y, x, button.length, button, isReplying ? "warm" : isSel ? "bright" : "sub", bg, isSel || isReplying);
-      if (!isReplying) hit(y, x, button.length, 1, parked ? "restore" : "later", t.id);
+      if (!isReplying) hit(y, x, button.length, 1, isShelved ? "restore" : "later", t.id);
     }
     const label = turn ? t.kind + (t.seen ? " · seen" : "") : detail(t, now);
     put(y + 1, 2, span - 6, label, turn ? color : isSel ? "text" : "sub", bg);
@@ -236,8 +240,9 @@ export function render(ui, cols, rows, now = Date.now()) {
     list.forEach(row);
     y += compact ? 1 : 2;
   }
-  const pinLater = !searching && !expanded;
-  const scrollBottom = listBottom - Number(pinLater);
+  const pinShelf = !searching && !expanded && !expandedParked;
+  const pinnedRows = pinShelf ? 1 + Number(showParked) : 0;
+  const scrollBottom = listBottom - pinnedRows;
   if (searching) {
     put(y++, 2, span, search ? `HISTORY · ${history.length}` : "RECENT", "soft", "base", true);
     for (const t of history) {
@@ -257,25 +262,38 @@ export function render(ui, cols, rows, now = Date.now()) {
     }
   } else {
     if (!filtered.length) put(y++, 2, span, "No Pi windows.", "sub");
-    const laterSel = selected.id === "later" && !(ui.mode === "sidebar" && ui.focused === false);
-    const laterBg = laterSel ? "selected" : "base";
-    const laterText = `Later (${later.length})  ${expanded || compact ? "" : later.map(t => t.name).join(" · ")}`;
-    if (pinLater) {
-      // Pin collapsed Later in the fixed layer so it can never duplicate into scrolled rows.
-      positions.set("later", { y: scrollBottom, h: 1, pinned: true });
-      const label = clip(laterText, span);
-      fixed.set(scrollBottom, [
-        { x: 0, code: paint((laterSel ? "▎" : "") + " ".repeat(Math.max(0, cols - (laterSel ? 1 : 0))), "blue", laterBg, true) },
-        { x: 2, code: paint(label + " ".repeat(Math.max(0, span - width(label))), laterSel ? "bright" : "sub", laterBg, true) },
-      ]);
-      fixedHits.push({ x: 0, y: scrollBottom, w: cols, h: 1, type: "expand", id: "later" });
+    const shelves = [
+      { id: "later", title: "Later", list: later, open: expanded, color: "sub", rail: "blue" },
+      ...(showParked ? [{ id: "parked", title: "Parked", list: parked, open: expandedParked, color: "muted", rail: "muted" }] : []),
+    ];
+    if (pinShelf) {
+      // Pin collapsed shelf rows in the fixed layer so they can never duplicate into scrolled rows.
+      shelves.forEach((s, idx) => {
+        const rowY = scrollBottom + idx;
+        const sel = selected.id === s.id && !(ui.mode === "sidebar" && ui.focused === false);
+        const bg = sel ? "selected" : "base";
+        const text = `${s.title} (${s.list.length})  ${compact ? "" : s.list.map(t => t.name).join(" · ")}`;
+        positions.set(s.id, { y: rowY, h: 1, pinned: true });
+        const label = clip(text, span);
+        fixed.set(rowY, [
+          { x: 0, code: paint((sel ? "▎" : "") + " ".repeat(Math.max(0, cols - (sel ? 1 : 0))), s.rail, bg, true) },
+          { x: 2, code: paint(label + " ".repeat(Math.max(0, span - width(label))), sel ? "bright" : s.color, bg, s.id === "later" || sel) },
+        ]);
+        fixedHits.push({ x: 0, y: rowY, w: cols, h: 1, type: "expand", id: s.id });
+      });
     } else {
-      y = Math.max(y - Number(compact), listBottom - 1 - (expanded ? later.length * (compact ? 1 : 2) : 0));
-      positions.set("later", { y, h: 1 });
-      hit(y, 0, cols, 1, "expand", "later");
-      put(y, 0, cols, laterSel ? "▎" : "", "blue", laterBg, true);
-      put(y++, 2, span, laterText, laterSel ? "bright" : "sub", laterBg, true);
-      if (expanded) later.forEach(row);
+      const shelfRows = shelves.reduce((sum, s) => sum + 1 + (s.open ? s.list.length * (compact ? 1 : 2) : 0), 0);
+      y = Math.max(y - Number(compact), listBottom - shelfRows);
+      for (const s of shelves) {
+        const sel = selected.id === s.id && !(ui.mode === "sidebar" && ui.focused === false);
+        const bg = sel ? "selected" : "base";
+        const text = `${s.title} (${s.list.length})  ${s.open || compact ? "" : s.list.map(t => t.name).join(" · ")}`;
+        positions.set(s.id, { y, h: 1 });
+        hit(y, 0, cols, 1, "expand", s.id);
+        put(y, 0, cols, sel ? "▎" : "", s.rail, bg, true);
+        put(y++, 2, span, text, sel ? "bright" : s.color, bg, s.id === "later" || sel);
+        if (s.open) s.list.forEach(row);
+      }
     }
   }
   if (hasPreview) {
@@ -310,20 +328,22 @@ export function render(ui, cols, rows, now = Date.now()) {
       const code = border("│ ") + (wrapped[i + (offset ?? max)] ?? " ".repeat(bodyWidth)) + border(" │");
       fixed.set(listBottom + 1 + i, [{ x: 0, code }]);
     }
-    const parked = selected.group === "later";
+    const isShelved = selected.group === "later" || selected.group === "parked";
     if (ui.error) edge(bottom, "╰", "╯", ui.error, "red");
     else if (closed) edge(bottom, "╰", "╯", historyHint, "muted");
-    else edge(bottom, "╰", "╯", "tap box to open", "muted", parked ? "[ Restore ]" : "[ Later ]", parked ? "restore" : "later");
+    else edge(bottom, "╰", "╯", "tap box to open", "muted", isShelved ? "[ Restore ]" : "[ Later ]", isShelved ? "restore" : "later");
   }
   const replying = ui.mode === "sidebar" && ui.focused === false && ui.replying && ui.replying === ui.activePane;
   const hint = ui.mode === "sidebar"
     ? (replying ? "typing · ↵ send & back · Esc cancel"
       : ui.focused === false ? "in Pi · M-0 or ^b Space back to list"
+      : selected.group === "later" ? "↑↓ · l restore · p park · ↵ enter · Esc hide"
+      : selected.group === "parked" ? "↑↓ · p restore · l later · ↵ enter · Esc hide"
       : "↑↓ · i type · ↵ enter · l later · Esc hide")
-    : "tap open · l later";
+    : "tap open · l later · p park";
   const footer = searching ? (closed ? historyHint : "↑↓ · ↵ enter · Esc") : hint;
   put(-1, 2, span, ui.error || footer, ui.error ? "red" : replying ? "warm" : "muted");
-  const contentEnd = pinLater && filtered.length ? Math.max(0, y - (compact ? 1 : 2)) : y;
+  const contentEnd = pinShelf && filtered.length ? Math.max(0, y - (compact ? 1 : 2)) : y;
   const maxScroll = Math.max(0, contentEnd - scrollBottom);
   let scroll = Math.max(0, Math.min(ui.scroll, maxScroll));
   const spot = positions.get(selected.id);
@@ -333,7 +353,8 @@ export function render(ui, cols, rows, now = Date.now()) {
   const listRow = i => i === 0 ? 0 : i + scroll;
   const output = Array.from({ length: rows }, (_, i) => {
     const entries = fixed.get(i) ?? (i === bottom ? lines[-1] : lines[listRow(i)]);
-    const bg = fixed.has(i) && !(pinLater && i === scrollBottom) ? "mantle" : "base";
+    const isPinnedShelf = pinShelf && i >= scrollBottom && i < listBottom;
+    const bg = fixed.has(i) && !isPinnedShelf ? "mantle" : "base";
     return `\x1b[${i + 1};1H\x1b[48;2;${rgb(bg)}m\x1b[2K` +
       (entries || []).map(e => `\x1b[${i + 1};${e.x + 1}H${e.code}`).join("");
   });

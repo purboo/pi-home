@@ -328,3 +328,34 @@ test("mobile preview reflows desktop-wide rules, right-aligned lines, table padd
   assert.ok(used.some(r => r.includes("planned")));
   assert.ok(!used.some(r => r.includes("planne ")));
 });
+
+test("Parked section hides when empty, pins below Later when non-empty, and maps p/l keys cleanly", () => {
+  const parked = { ...turn, id: "%5", sessionId: "e", name: "long-term", group: "parked", at: "@parked:1" };
+  // 1) Hidden when empty.
+  const emptyText = plain(render({ items: [turn, later], selected: turn.id, mode: "sidebar", focused: true, search: null, history: [], scroll: 0 }, 50, 20).ansi);
+  assert.doesNotMatch(emptyText, /Parked/);
+
+  // 2) Visible & pinned below Later when non-empty, never duplicates on short scroll.
+  const { keys, draw, sent, ui } = start([turn, later, parked], "sidebar");
+  const first = draw();
+  const text = plain(first.ansi);
+  assert.equal((text.match(/Later \(1\)/g) || []).length, 1);
+  assert.equal((text.match(/Parked \(1\)/g) || []).length, 1);
+  assert.ok(text.indexOf("Later (1)") < text.indexOf("Parked (1)"));
+
+  // 3) 'p' on active sends parked; expand Later -> 'p' sends parked; expand Parked -> 'l' sends later, 'p' sends restore.
+  keys("p");
+  assert.deepEqual(sent.at(-1), { type: "parked", id: turn.id, sessionId: turn.sessionId });
+  ui.selected = "later"; draw(); keys("\r");
+  ui.selected = later.id; draw(); keys("p");
+  assert.deepEqual(sent.at(-1), { type: "parked", id: later.id, sessionId: later.sessionId });
+  ui.selected = "parked"; draw(); keys("\r");
+  ui.selected = parked.id; draw(); keys("l");
+  assert.deepEqual(sent.at(-1), { type: "later", id: parked.id, sessionId: parked.sessionId });
+  keys("p");
+  assert.deepEqual(sent.at(-1), { type: "restore", id: parked.id, sessionId: parked.sessionId });
+
+  // 4) Search finds Parked items under LIVE.
+  keys("/long");
+  assert.ok(draw().visible.some(t => t.id === parked.id));
+});

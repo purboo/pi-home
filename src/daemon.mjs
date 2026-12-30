@@ -4,7 +4,7 @@ import { createConnection, createServer } from "node:net";
 import { once } from "node:events";
 import { basename } from "node:path";
 import { hash, paths, receive, send, validPane, validText } from "./ipc.mjs";
-import { home, host, tmux } from "./tmux.mjs";
+import { home, host, shelved, tmux } from "./tmux.mjs";
 import { oneLine } from "./state.mjs";
 import { recallService } from "./recall/service.mjs";
 
@@ -53,15 +53,15 @@ export function aggregate(panes, probes) {
     const rich = probes.get(p.pane)?.state;
     if (!rich && p.command !== "pi") continue;
     const state = rich ?? { kind: "live", action: "live · /reload for rich status" };
-    const later = p.session === "@later";
+    const later = p.session === "@later", parked = p.session === "@parked", muted = later || parked;
     const { kind, seen } = state;
     const turn = ["stopped", "asked", "error", "prompt"].includes(kind);
-    const ready = !later && turn && !(kind === "stopped" && seen);
+    const ready = !muted && turn && !(kind === "stopped" && seen);
     if (ready) count++;
-    const tone = later ? "" : kind === "error" ? "error" : turn ? "turn" : kind === "working" ? "working" : "";
+    const tone = muted ? "" : kind === "error" ? "error" : turn ? "turn" : kind === "working" ? "working" : "";
     if (priority.indexOf(tone) > priority.indexOf(tones.get(p.win))) tones.set(p.win, tone);
     items.push({ ...state, id: p.pane, win: p.win, name: title(p, state.name), at: `${p.session}:${p.index}`,
-      group: later ? "later" : turn ? "turn" : kind === "quiet" ? "quiet" : "work", ready });
+      group: later ? "later" : parked ? "parked" : turn ? "turn" : kind === "quiet" ? "quiet" : "work", ready });
   }
   return { items, tones, ready: count ? `${count} ready` : "" };
 }
@@ -309,14 +309,14 @@ export function hub(mux, recall = recallService()) {
         await scan();
         await publish();
         break;
-      case "later": case "restore": {
+      case "later": case "parked": case "restore": {
         disarm();
         const restore = m.type === "restore";
         const index = panes.indexOf(p);
         const next = [...panes.slice(index + 1), ...panes.slice(0, index)].find(row =>
-          row.win !== p.win && !row.sidebar && !home(row.session) && row.session !== "@later" &&
+          row.win !== p.win && !row.sidebar && !home(row.session) && !shelved(row.session) &&
           (probes.has(row.pane) || row.command === "pi"));
-        await mux.move(p, panes, restore, next, client);
+        await mux.move(p, panes, m.type, next, client);
         await scan();
         if (restore && side) {
           await mux.slide((await mux.clients()).find(c => c.name === client.name), panes.find(row => row.pane === view),

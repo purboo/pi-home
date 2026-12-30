@@ -2,7 +2,7 @@ import { connect, validPane } from "./ipc.mjs";
 import { clusters, render } from "./render.mjs";
 
 export function controller(send) {
-  const ui = { items: [], search: null, history: [], scroll: 0, expanded: false };
+  const ui = { items: [], search: null, history: [], scroll: 0, expanded: false, expandedParked: false };
   let frame, peek, lookup, seq = 0, opening = false;
   function search(query, open = false) {
     clearTimeout(peek);
@@ -52,6 +52,7 @@ export function controller(send) {
       if (focus) {
         ui.selected = focus.id;
         ui.expanded = focus.group === "later";
+        ui.expandedParked = focus.group === "parked";
         ui.reveal = true;
       }
       if (m.search != null) search(m.search, true);
@@ -81,10 +82,11 @@ export function controller(send) {
       }
       return;
     }
-    if (id === "later") {
+    if (id === "later" || id === "parked") {
       if (type !== "step") {
-        ui.expanded = !ui.expanded;
-        if (ui.expanded) ui.scroll = Infinity;
+        const key = id === "later" ? "expanded" : "expandedParked";
+        ui[key] = !ui[key];
+        if (ui[key]) ui.scroll = Infinity;
       }
       return;
     }
@@ -149,6 +151,7 @@ export function controller(send) {
     if (key.paste != null) return;
     if (key === "/") act("search");
     else if (key === "l") act(frame.selected.group === "later" ? "restore" : "later");
+    else if (key === "p") act(frame.selected.group === "parked" ? "restore" : "parked");
     else if (key === "i") act("quick");
     else if (key === "\r" || key === "\n") act("enter");
     else if (["\t", "\x1b[C", "\x1bOC"].includes(key)) act("focus");

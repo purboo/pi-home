@@ -267,3 +267,31 @@ time.sleep(20)`], { env: { ...env, TERM: "xterm-256color" }, stdio: "ignore" });
   assert.deepEqual([win0.winWidth, win0.winHeight], [49, 29]);
   assert.equal(run("display-message", "-p", "-t", "@0", "#{window-size}"), "latest");
 });
+
+test("parked tier preserves origin across active <-> later <-> parked transitions and restores cleanly", async t => {
+  const { mux, run } = isolated(t);
+  run("new-window", "-d", "-t", "=desk:", "-n", "worker", "sleep", "20");
+  const find = id => mux.panes().then(list => [list, list.find(p => p.pane === id)]);
+  // 1) desk -> @later -> @parked keeps origin=desk (never overwritten with @later).
+  let [list, target] = await find("%1");
+  await mux.move(target, list, "later");
+  [list, target] = await find("%1");
+  assert.equal(target.session, "@later");
+  assert.equal(target.origin, "desk");
+  await mux.move(target, list, "parked");
+  [list, target] = await find("%1");
+  assert.equal(target.session, "@parked");
+  assert.equal(target.origin, "desk");
+  // 2) @parked -> @later also keeps origin=desk.
+  await mux.move(target, list, "later");
+  [list, target] = await find("%1");
+  assert.equal(target.session, "@later");
+  assert.equal(target.origin, "desk");
+  // 3) @later -> @parked -> restore returns to desk and unsets origin.
+  await mux.move(target, list, "parked");
+  [list, target] = await find("%1");
+  await mux.move(target, list, "restore");
+  [list, target] = await find("%1");
+  assert.equal(target.session, "desk");
+  assert.equal(target.origin, "");
+});

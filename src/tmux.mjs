@@ -7,6 +7,7 @@ import { bin, hash } from "./ipc.mjs";
 import { defaultSessionsRoot } from "./recall/paths.mjs";
 
 export const home = name => /^@pi-home(?:-[\da-f]+)?$/.test(name);
+export const shelved = name => name === "@later" || name === "@parked";
 const format = fields => fields.map(field => `#{${field}}`).join("\t");
 const lines = text => text ? text.split("\n").map(row => row.split("\t")) : [];
 const tui = [process.execPath, bin, "tui"];
@@ -155,7 +156,7 @@ export function tmux(server, onChange) {
   async function back(client, list) {
     const target = await last(client);
     const regular = list.filter(p => !home(p.session) && !p.sidebar);
-    const dest = regular.find(p => p.pane === target) ?? regular.find(p => p.session !== "@later") ?? regular[0];
+    const dest = regular.find(p => p.pane === target) ?? regular.find(p => !shelved(p.session)) ?? regular[0];
     if (!dest) throw new Error("Previous window closed");
     if (client.width < 115) {
       const docked = list.find(p => p.sidebar && !home(p.session) && p.win === dest.win);
@@ -189,7 +190,7 @@ export function tmux(server, onChange) {
     try {
       if (!right && side.windows === 1) {
         const regular = list.filter(p => !home(p.session) && !p.sidebar && p.win !== side.win);
-        const dest = regular.find(p => p.session !== "@later")?.pane ?? regular[0]?.pane ?? sid;
+        const dest = regular.find(p => !shelved(p.session))?.pane ?? regular[0]?.pane ?? sid;
         for (const c of (await clients()).filter(c => c.session === side.session)) {
           await jump(c, dest);
           moved.push(c);
@@ -274,7 +275,7 @@ export function tmux(server, onChange) {
       return {};
     }
     const target = inHome ? await back(client, list) : host(list, client.win) ?? (side?.win === client.win ?
-      list.filter(p => !home(p.session) && !p.sidebar).find(p => p.session !== "@later") ??
+      list.filter(p => !home(p.session) && !p.sidebar).find(p => !shelved(p.session)) ??
       list.find(p => !home(p.session) && !p.sidebar) : undefined);
     if (!target) {
       if (!inHome && side?.win === client.win) {
@@ -292,7 +293,7 @@ export function tmux(server, onChange) {
     return { view: side.pane, select: target.pane };
   }
 
-  const regular = name => Boolean(name) && !name.startsWith("@pi-home") && name !== "@later";
+  const regular = name => Boolean(name) && !name.startsWith("@pi-home") && !shelved(name);
   async function resolvePi() {
     const dirs = [
       ...(process.env.PATH || "").split(delimiter),
@@ -339,9 +340,14 @@ export function tmux(server, onChange) {
     return run(...args, "-d", "-P", "-F", "#{pane_id}", "-n", name, "-c", cwd.replaceAll("#", "##"),
       "-e", `PATH=${panePath}`, piBin, fork ? "--fork" : "--session", file);
   }
-  async function move(p, list, restore, next, caller) {
-    if (restore !== (p.session === "@later") || home(p.session)) throw new Error("Window changed; refresh Home");
-    let name = restore ? p.origin : "@later";
+  async function move(p, list, dest, next, caller) {
+    const kind = dest === true ? "restore" : dest === false ? "later" : dest;
+    const restore = kind === "restore";
+    const targetSession = kind === "parked" ? "@parked" : "@later";
+    if (home(p.session) || (restore ? !shelved(p.session) : p.session === targetSession) || !["later", "parked", "restore"].includes(kind)) {
+      throw new Error("Window changed; refresh Home");
+    }
+    let name = restore ? p.origin : targetSession;
     if (restore && !regular(name)) {
       const remembered = caller ? await last(caller) : "";
       const fromCaller = regular(caller?.session) ? caller.session :
@@ -353,30 +359,33 @@ export function tmux(server, onChange) {
     if (list.some(row => row.win === p.win && row.sid !== p.sid)) throw new Error("Window linked to several sessions");
     const side = list.find(row => row.sidebar && row.win === p.win);
     if (side) {
-      const owner = (await clients()).find(c => c.win === side.win && c.width >= 115);
+      const attached = await clients();
+      const owner = (caller && caller.win === side.win && caller.width >= 115 ? caller : null) ??
+        attached.find(c => c.win === side.win && c.width >= 115);
       if (owner && next) await slide(owner, side, next);
       else await tuck(side, list);
     }
-    const [dest, temp] = await destination(name, list);
+    const [destSid, temp] = await destination(name, list);
+    const saveOrigin = !restore && !shelved(p.session);
     const moved = [];
     let committed = false;
     try {
-      if (!restore) await run("set-option", "-w", "-t", p.win, "@pi_home_origin", p.session);
+      if (saveOrigin) await run("set-option", "-w", "-t", p.win, "@pi_home_origin", p.session);
       // Move ALL attached clients off a disappearing session before moving its last window.
       if (p.windows === 1) {
         for (const c of (await clients()).filter(c => c.session === p.session)) {
-          await jump(c, dest);
+          await jump(c, destSid);
           moved.push(c);
         }
       }
-      await run("move-window", "-d", "-s", `${p.sid}:${p.win}`, "-t", `${dest}:`);
+      await run("move-window", "-d", "-s", `${p.sid}:${p.win}`, "-t", `${destSid}:`);
       committed = true;
       sessionMoved(p);
       if (restore) await run("set-option", "-wu", "-t", p.win, "@pi_home_origin");
     } finally {
       if (!committed) {
         for (const c of moved) await jump(c, p.sid);
-        if (!restore) await run("set-option", "-wu", "-t", p.win, "@pi_home_origin");
+        if (saveOrigin) await run("set-option", "-wu", "-t", p.win, "@pi_home_origin");
       }
       if (temp && (committed || !(await clients()).some(c => c.session === name))) await run("kill-pane", "-t", temp);
     }

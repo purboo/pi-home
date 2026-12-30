@@ -4,7 +4,7 @@ import { bin, request } from "./ipc.mjs";
 // Optionally compose the installation candidate, preserving the user's picker and key table.
 export function withConfig(config) {
   const picker = /^(bind g display-popup [^\n]*?"tmux list-sessions -F '#S' \| )(?=fzf )/m;
-  const filter = "grep -Ev '^@(pi-home(-[0-9a-f]+)?|later)$' | ";
+  const filter = "grep -Ev '^@(pi-home(-[0-9a-f]+)?|later|parked)$' | ";
   if (!picker.test(config)) throw new Error("Unrecognized prefix+g picker; configuration unchanged");
   return config.replace(picker, (_, prefix) => prefix + filter).trimEnd() + "\n\n" + snippet();
 }
@@ -31,7 +31,7 @@ setw -g window-status-format '#[fg=${color}] #I:#W${dot} '
 setw -g window-status-current-format '#[fg=#ffffff,bg=#45475a,bold] #I:#W${dot}#{?window_zoomed_flag,#[fg=#ffffff] [Z],} '
 ${hooks.map(event => `set-hook -g ${event}[817] "run-shell -b \\"${command} hook ${event} #{pane_id}\\""`).join("\n")}
 # Existing prefix+g picker: filter its list-sessions input, without rebinding g here:
-# tmux list-sessions -F '#S' | grep -Ev '^@(pi-home(-[0-9a-f]+)?|later)$' | fzf ... | xargs -r -I{} tmux switch-client -t '={}'`;
+# tmux list-sessions -F '#S' | grep -Ev '^@(pi-home(-[0-9a-f]+)?|later|parked)$' | fzf ... | xargs -r -I{} tmux switch-client -t '={}'`;
 }
 
 async function recall([action, ...args]) {
